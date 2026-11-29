@@ -263,6 +263,7 @@ func TestOverviewInventory(t *testing.T) {
 		{Topic: "striker-go-bundle", Branch: "striker-go", State: "in progress", InterruptedAt: "7.2",
 			Tasks: []repoview.TaskView{{State: "done"}, {State: "interrupted"}}},
 	}
+	plans[0].Capabilities = []string{"bridge", "room"}
 	for i := 0; i < 12; i++ { // oldest first: Build sorts newest first
 		plans = append(plans, repoview.PlanView{Topic: "old" + string(rune('a'+i)), State: "done", Archived: "2026-10-" + string(rune('a'+i))})
 	}
@@ -291,12 +292,16 @@ func TestOverviewInventory(t *testing.T) {
 		!reflect.DeepEqual(c.DependsOn, []string{"lcars-bridge"}) || c.Branch != "repo-overview" {
 		t.Errorf("repo-overview = %+v", c)
 	}
+	if !reflect.DeepEqual(ch[0].Capabilities, []string{"bridge", "room"}) || !reflect.DeepEqual(ch[1].Capabilities, []string{}) {
+		t.Errorf("change capabilities = %v / %v", ch[0].Capabilities, ch[1].Capabilities)
+	}
 	// The live coordinator's needs_you makes the change needs_you now.
 	if c := ch[1]; c.State != "needs_you" || c.InterruptedAt != "7.2" || c.Agent == nil || *c.Agent != "t7" || c.Done != 1 || c.Total != 2 {
 		t.Errorf("striker-go-bundle = %+v", c)
 	}
-	if len(o.Inventory.Archived) != 10 || o.Inventory.Archived[0] != (Archived{Name: "oldl", Date: "2026-10-l"}) ||
-		o.Inventory.Archived[9] != (Archived{Name: "oldc", Date: "2026-10-c"}) {
+	if len(o.Inventory.Archived) != 10 ||
+		!reflect.DeepEqual(o.Inventory.Archived[0], Archived{Name: "oldl", Date: "2026-10-l", Capabilities: []string{}}) ||
+		!reflect.DeepEqual(o.Inventory.Archived[9], Archived{Name: "oldc", Date: "2026-10-c", Capabilities: []string{}}) {
 		t.Errorf("archived = %+v", o.Inventory.Archived)
 	}
 	wantItems := []Item{

@@ -289,7 +289,7 @@ func TestLegacyRepoUnchanged(t *testing.T) {
 		Tasks: []TaskView{{Issue: &seven, N: 1, Title: "t", StepsTotal: 2, DependsOn: []int{},
 			State: "todo", Agents: []AgentView{}}},
 		Commits: []gitrepo.Commit{{SHA: "b1", Subject: "wip", Refs: []int{7}}},
-		Toc:     []string{}, Legacy: true,
+		Toc:     []string{}, Legacy: true, Capabilities: []string{},
 	}
 	v := Build(in)
 	if len(v.Plans) != 1 || !reflect.DeepEqual(v.Plans[0], want) {

@@ -1,6 +1,6 @@
 # Tasks
 
-- [ ] 1 striker serve: capabilities per change (open and archived) in /overview
+- [x] 1 striker serve: capabilities per change (open and archived) in /overview
 - [ ] 2 striker serve: vision links in context.links (after 1)
 - [ ] 3 nav.js: place model, placeFor, crumbs, context files, CHANGED BY, NOT IN VISION, link targets (after 1)
 - [ ] 4 Bridge SPEC: vision, capability and change contexts from the place (after 2, 3)

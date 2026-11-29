@@ -61,6 +61,8 @@ func buildChange(in Inputs, c openspec.Change, known, archived map[string]bool, 
 		Commits:   []gitrepo.Commit{},
 		Archived:  c.Archived,
 		Toc:       append([]string{}, c.Toc...),
+
+		Capabilities: append([]string{}, c.Capabilities...),
 	}
 	if pv.Branch == "" {
 		pv.Branch = c.Name

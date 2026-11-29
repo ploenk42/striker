@@ -228,6 +228,35 @@ func TestMergeBranchWins(t *testing.T) {
 	}
 }
 
+func TestChangeCapabilities(t *testing.T) {
+	fr := fakeRunner{files: map[string]string{
+		"openspec/changes/a/specs/room/spec.md":                 "## ADDED Requirements\n",
+		"openspec/changes/a/specs/bridge/nav/spec.md":           "## ADDED Requirements\n",
+		"openspec/changes/a/specs/notes.md":                     "x",
+		"openspec/changes/archive/2026-11-20-b/specs/x/spec.md": "## ADDED Requirements\n",
+		"openspec/changes/c/tasks.md":                           "- [ ] 1 A\n",
+	}}
+	s, _, err := Read(gitrepo.Repo{R: fr, Dir: "/r"}, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string][]string{}
+	for _, c := range s.Changes {
+		if c.Capabilities == nil {
+			t.Errorf("%s: capabilities nil", c.Name)
+		}
+		got[c.Name] = c.Capabilities
+	}
+	want := map[string][]string{"a": {"bridge/nav", "room"}, "b": {"x"}, "c": {}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("capabilities = %v, want %v", got, want)
+	}
+	merged := Merge(Store{Changes: []Change{{Name: "a", Branch: "a", Capabilities: []string{}}}}, map[string]Store{"a": s})
+	if !reflect.DeepEqual(merged.Changes[0].Capabilities, []string{"bridge/nav", "room"}) {
+		t.Errorf("merge capabilities = %v", merged.Changes[0].Capabilities)
+	}
+}
+
 func TestCapabilitiesCount(t *testing.T) {
 	fr := fakeRunner{files: map[string]string{
 		"openspec/specs/bridge/overview/spec.md": "# S\n### Requirement: A\ntext\n#### Scenario: x\n### Requirement: B\n",

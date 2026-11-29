@@ -81,14 +81,17 @@ type Change struct {
 	InterruptedAt string   `json:"interrupted_at"`
 	DependsOn     []string `json:"depends_on"`
 	Branch        string   `json:"branch"`
+	// Capabilities are the capability paths of the change's spec deltas.
+	Capabilities []string `json:"capabilities"`
 	// Live: someone works on the change now (coordinator, task agent, or the
 	// lead working on it).
 	Live bool `json:"live"`
 }
 
 type Archived struct {
-	Name string `json:"name"`
-	Date string `json:"date"`
+	Name         string   `json:"name"`
+	Date         string   `json:"date"`
+	Capabilities []string `json:"capabilities"`
 }
 
 // Legacy is a spec/plan topic of a repo without openspec/ (read-only).
@@ -245,12 +248,13 @@ func Build(v repoview.View, p Parts, live status.Repo) Overview {
 			o.Inventory.Legacy = append(o.Inventory.Legacy, Legacy{Name: pv.Topic, Title: pv.Title, State: pv.State,
 				Done: done, Total: total, Spec: pv.Spec, Plan: pv.Plan})
 		case pv.Archived != "":
-			o.Inventory.Archived = append(o.Inventory.Archived, Archived{Name: pv.Topic, Date: pv.Archived})
+			o.Inventory.Archived = append(o.Inventory.Archived, Archived{Name: pv.Topic, Date: pv.Archived,
+				Capabilities: append([]string{}, pv.Capabilities...)})
 		default:
 			done, total := doneTotal(pv.Tasks)
 			c := Change{Name: pv.Topic, State: pv.State, Done: done, Total: total, Worktree: pv.Worktree,
 				InterruptedAt: pv.InterruptedAt, DependsOn: append([]string{}, pv.DependsOn...), Branch: pv.Branch,
-				Live: pv.Live}
+				Live: pv.Live, Capabilities: append([]string{}, pv.Capabilities...)}
 			if pv.Coordinator != "" {
 				a := pv.Coordinator
 				c.Agent = &a

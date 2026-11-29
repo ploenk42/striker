@@ -35,7 +35,10 @@ type Change struct {
 	Proposal  string
 	TasksPath string
 	PlanPath  string
-	Warnings  []string
+	// Capabilities are the capability paths of the change's spec deltas
+	// (specs/<path>/spec.md inside the change folder), sorted, never nil.
+	Capabilities []string
+	Warnings     []string
 }
 
 // Capability is one openspec/specs/<path>/spec.md.
@@ -357,6 +360,13 @@ func Read(r gitrepo.Repo, ref string) (Store, bool, error) {
 				*f.dst = p
 			}
 		}
+		c.Capabilities = []string{}
+		for _, f := range files {
+			if rest, ok := strings.CutPrefix(f, d+"/specs/"); ok && strings.HasSuffix(rest, "/spec.md") {
+				c.Capabilities = append(c.Capabilities, strings.TrimSuffix(rest, "/spec.md"))
+			}
+		}
+		sort.Strings(c.Capabilities)
 		for _, p := range []string{c.Proposal, c.Design} {
 			if p != "" {
 				c.Toc = append(c.Toc, headings(read(p))...)
@@ -410,6 +420,7 @@ func Merge(main Store, branches map[string]Store) Store {
 			out.Changes[i].Tasks = append([]Task(nil), bc.Tasks...)
 			out.Changes[i].TasksPath = bc.TasksPath
 			out.Changes[i].PlanPath = bc.PlanPath
+			out.Changes[i].Capabilities = append([]string{}, bc.Capabilities...)
 			out.Changes[i].Warnings = append([]string(nil), bc.Warnings...)
 			break
 		}
