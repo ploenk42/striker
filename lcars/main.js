@@ -119,8 +119,8 @@ export default class Lcars extends View {
       cx.timer.every(BRIDGE_TICK, () => checkBottom());
     }
     if (part === "bridge-bottom") this.bottomBox = {};
-    // key commands (keys.json, herdr-app do): lcars.overview, lcars.plan, lcars.spec, lcars.terminals, lcars.coordinator, lcars.repo;
-    // the tab bar is always shown
+    // key commands (keys.json, herdr-app do): lcars.overview, lcars.plan, lcars.spec (they move from the shown place:
+    // a change stays between SPEC and PLAN), lcars.terminals, lcars.coordinator, lcars.repo; the tab bar is always shown
     if (part === "tabs") {
       cx.spawn(async () => {
         for (;;) {

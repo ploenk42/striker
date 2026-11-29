@@ -49,7 +49,8 @@ const baseName = (p) => String(p ?? "").split("/").pop();
 // --- places ---
 
 // The place for a repo-relative path. null: no path, or a URL.
-//   openspec/changes/<c>/plan.md | tasks.md          → PLAN of change c
+//   openspec/changes/<c>/plan.md                     → PLAN of change c with plan.md open (file)
+//   openspec/changes/<c>/tasks.md                    → PLAN of change c (the task cards)
 //   openspec/changes/<c>/<other>                     → SPEC of change c, that file
 //   openspec/changes/archive/<date>-<c>/…            → the same for the archived change
 //   openspec/specs/<p>/spec.md                       → SPEC of capability p
@@ -63,13 +64,15 @@ export function placeFor(path, visionFile = null) {
   let m = /^openspec\/changes\/archive\/(\d{4}-\d{2}-\d{2})-([^/]+)\/(.+)$/.exec(p);
   if (m) {
     const ctx = { kind: "change", name: m[2], archived: m[1] };
-    if (m[3] === "plan.md" || m[3] === "tasks.md") return { mode: "plan", ctx, file: null };
+    if (m[3] === "plan.md") return { mode: "plan", ctx, file: p };
+    if (m[3] === "tasks.md") return { mode: "plan", ctx, file: null };
     return { mode: "spec", ctx, file: p };
   }
   m = /^openspec\/changes\/([^/]+)\/(.+)$/.exec(p);
   if (m && m[1] !== "archive") {
     const ctx = { kind: "change", name: m[1] };
-    if (m[2] === "plan.md" || m[2] === "tasks.md") return { mode: "plan", ctx, file: null };
+    if (m[2] === "plan.md") return { mode: "plan", ctx, file: p };
+    if (m[2] === "tasks.md") return { mode: "plan", ctx, file: null };
     return { mode: "spec", ctx, file: p };
   }
   m = /^openspec\/specs\/(.+)\/spec\.md$/.exec(p);

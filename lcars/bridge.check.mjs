@@ -388,12 +388,16 @@ assert.deepEqual(kinds(diffBlocks(undefined, "x", undefined)), ["same:x"]);
       { source: "register", id: "OI-1", title: "Ears", anchor: "OI-1" }],
     warnings: [],
   };
-  // rows: Vision, the active changes in order, Register, Done
+  // rows: Vision, the active changes in order, Register, Capabilities (when the repo has any), Done
   const rows = overviewRows(ov);
-  assert.deepEqual(rows.map((r) => r.kind), ["vision", "change", "change", "register", "done"]);
+  assert.deepEqual(rows.map((r) => r.kind), ["vision", "change", "change", "register", "capabilities", "done"]);
   assert.deepEqual(rows.filter((r) => r.kind === "change").map((r) => r.change.name), ["repo-overview", "rohdaten"]);
   assert.deepEqual(rows[3].items.map((i) => i.title), ["Decide A", "Ears"]);
-  assert.deepEqual(rows[4].archived.map((a) => a.name), ["lcars-bridge"]);
+  assert.deepEqual(rows[4], { kind: "capabilities", key: "capabilities", list: [{ path: "openspec/specs/retro", requirements: 3 }],
+    missing: ["openspec/specs/retro"] });
+  assert.deepEqual(rows[5].archived.map((a) => a.name), ["lcars-bridge"]);
+  const linkedOv = { context: { file: "README.md", links: [{ title: "Retro", path: "retro" }] }, inventory: { capabilities: [{ path: "retro" }, { path: "x" }] } };
+  assert.deepEqual(overviewRows(linkedOv).find((r) => r.kind === "capabilities").missing, ["x"]);
   // empty or missing answer parts: still the frame rows, no throw
   assert.deepEqual(overviewRows({}).map((r) => r.kind), ["vision", "register", "done"]);
   // legacy plans (no openspec/): open ones as change rows, merged ones under Done
@@ -690,7 +694,7 @@ assert.deepEqual(kinds(diffBlocks(undefined, "x", undefined)), ["same:x"]);
 
   // placeFor
   const ch = (name, archived) => (archived ? { kind: "change", name, archived } : { kind: "change", name });
-  assert.deepEqual(placeFor("openspec/changes/c/plan.md"), { mode: "plan", ctx: ch("c"), file: null });
+  assert.deepEqual(placeFor("openspec/changes/c/plan.md"), { mode: "plan", ctx: ch("c"), file: "openspec/changes/c/plan.md" });
   assert.deepEqual(placeFor("openspec/changes/c/tasks.md"), { mode: "plan", ctx: ch("c"), file: null });
   assert.deepEqual(placeFor("openspec/changes/c/design.md"), { mode: "spec", ctx: ch("c"), file: "openspec/changes/c/design.md" });
   assert.deepEqual(placeFor("./openspec/changes/c/specs/room/spec.md"),
@@ -701,7 +705,8 @@ assert.deepEqual(kinds(diffBlocks(undefined, "x", undefined)), ["same:x"]);
   assert.deepEqual(placeFor("docs/x.md", "README.md"), { mode: "spec", ctx: { kind: "file", file: "docs/x.md" }, file: "docs/x.md" });
   assert.deepEqual(placeFor("openspec/changes/archive/2026-11-20-b/design.md"),
     { mode: "spec", ctx: ch("b", "2026-11-20"), file: "openspec/changes/archive/2026-11-20-b/design.md" });
-  assert.deepEqual(placeFor("openspec/changes/archive/2026-11-20-b/plan.md"), { mode: "plan", ctx: ch("b", "2026-11-20"), file: null });
+  assert.deepEqual(placeFor("openspec/changes/archive/2026-11-20-b/plan.md"),
+    { mode: "plan", ctx: ch("b", "2026-11-20"), file: "openspec/changes/archive/2026-11-20-b/plan.md" });
   assert.equal(placeFor(null), null);
   assert.equal(placeFor(""), null);
   assert.equal(placeFor("https://e.com/x.md"), null);
@@ -769,7 +774,7 @@ assert.deepEqual(kinds(diffBlocks(undefined, "x", undefined)), ["same:x"]);
   // linkTarget
   assert.deepEqual(linkTarget("openspec/changes/sat/design.md", "../../specs/room/spec.md#purpose"),
     { mode: "spec", ctx: { kind: "capability", path: "room" }, file: null });
-  assert.deepEqual(linkTarget("openspec/changes/sat/design.md", "plan.md"), { mode: "plan", ctx: ch("sat"), file: null });
+  assert.deepEqual(linkTarget("openspec/changes/sat/design.md", "plan.md"), { mode: "plan", ctx: ch("sat"), file: "openspec/changes/sat/plan.md" });
   assert.deepEqual(linkTarget("README.md", "./openspec/specs/room/spec.md"), { mode: "spec", ctx: { kind: "capability", path: "room" }, file: null });
   assert.deepEqual(linkTarget("docs/VISION.md", "../README.md", "README.md"), { mode: "spec", ctx: { kind: "vision" }, file: null });
   assert.deepEqual(linkTarget("README.md", "https://example.com"), { outside: "https://example.com" });

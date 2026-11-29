@@ -1,14 +1,18 @@
-// The Bridge for the LCARS frame: one view per space (= worktree). OVERVIEW mode (the default on a main checkout)
-// shows the repo: Vision, its changes, Register and Done on the elbow, the coordinators as cards. PLAN mode shows the worktree's plan as an
-// LCARS elbow with one row per task, and three status columns (WORKING, NEEDS YOU, DONE) whose cards sit on
-// their task's row. SPEC mode shows the plan's spec: a narrower elbow listing its `##` headings, and a reading
-// area with the spec's markdown, changes against HEAD marked per block (blocks.js). Under it the bottom field:
+// The Bridge for the LCARS frame: one view per space (= worktree), and the one way through a repo's documents
+// (nav.js: a place is { mode, ctx, file }). OVERVIEW mode (the default on a main checkout) shows the repo: Vision,
+// its changes, Register, Capabilities and Done on the elbow, the coordinators as cards. SPEC mode shows a context —
+// the vision, a capability, or a change (proposal, design, spec deltas) — as a narrower elbow listing its files, the
+// open one's `##` headings and the cross links (LINKED SPECS, NOT IN VISION, CHANGED BY), and a reading area with
+// the file's markdown, changes against HEAD marked per block (blocks.js); links in the text move the Bridge. PLAN
+// mode shows a change's tasks as an LCARS elbow with one row per task, and three status columns (WORKING, NEEDS
+// YOU, DONE) whose cards sit on their task's row, or the change's plan.md in their place. SPEC and PLAN carry
+// breadcrumbs (REPO › CONTEXT › FILE) and a pill to their counterpart. Under it the bottom field:
 // a rule, and the REPO tree (tree.js) or a live terminal (the coordinator's, or a WORKING card's agent). The data comes from
 // `striker serve` (127.0.0.1:7522/space, /repo, /doc and /overview); this file only draws.
 // Answers are kept in shared state, keyed by the space's place, and written only when they changed.
 import { div, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
-import { agents, exec, layout, panes, run, settings, setShared, shared, spaces, terminals } from "herdr";
+import { agents, exec, layout, panes, run, settings, setShared, shared, spaces, terminals, window } from "herdr";
 import { ROLE, TEXT_MIN, TEXT_BODY, TOUCH } from "./palette.js";
 import { VIEW_KEY, FLEET_KEY } from "./striker.js";
 import { diffBlocks } from "./blocks.js";
@@ -17,12 +21,14 @@ import { terminalState, cardBottom, ruleColor } from "./addr.js";
 import { repoPathFor, spaceTerminals, repoNotice } from "./space.js";
 import { overviewRows, coordCard, changeColor, changeStatus, interruptedText, nowTask, afterText, briefingLine, itemLabel,
   registerSummary, isMainCheckout, defaultMode, changeSpace, repoName, docHeadings, newestFirst, doneSummary, defaultOpen, tocLine,
-  barColors, firstMode, commitsLine, planCard, READY_TEXT, specList } from "./overview.js";
+  barColors, firstMode, commitsLine, planCard, READY_TEXT } from "./overview.js";
+import { placeFor, contextFiles, firstFile, changedBy, visionSpecs, crumbs, switchMode, linkTarget, changeDir, normPath,
+  sameCtx } from "./nav.js";
 
 export const BRIDGE_KEY = "bridge.view"; // "overview" | "plan" | "spec" while the Bridge is shown, else null
 export const OVERVIEW_KEY = "bridge.overview"; // the /overview answer for the shown place
-// what OVERVIEW picked for PLAN / SPEC in this place: { machine, cwd, change, file, title } — a change without a
-// worktree (read from the main checkout, read-only) or the vision file for SPEC; null: the branch's own plan
+// where the person went in this place (nav.js place without its mode, which is BRIDGE_KEY): { machine, cwd, ctx,
+// file }; null: the place's default (a linked worktree's own change, else the vision in SPEC and no change in PLAN)
 export const PICK_KEY = "bridge.pick";
 export const OV_OPEN_KEY = "bridge.ovopen"; // OVERVIEW's expanded row: { machine, cwd, key } (key null: all collapsed)
 // the open change row's table of contents: { machine, cwd, change, parts: [{ label, heads }] } (from /doc, so each
@@ -33,8 +39,6 @@ export const SPACE_KEY = "bridge.space"; // the /space answer for the shown plac
 export const REPO_KEY = "bridge.repo"; // the /repo answer for the shown place
 export const DOC_KEY = "bridge.doc"; // the /doc answer for the plan's spec (SPEC mode), with its `file`
 export const AT_KEY = "bridge.at"; // SPEC mode's heading last clicked: { file, i }
-// SPEC on a main checkout: the spec picked from the list of all specs, { machine, cwd, file } (none: the first)
-export const MAINSPEC_KEY = "bridge.mainspec";
 export const OPEN_KEY = "bridge.open"; // the expanded task: { topic, n } (n null: all collapsed)
 export const BOTTOM_KEY = "bridge.bottom"; // { kind: "repo" } | { kind: "terminal", address, label }
 export const TICK = 2000; // how often the poller looks whether an answer is due (cheap: no fetch, no redraw)
@@ -58,7 +62,7 @@ const ROW_OV = 64; // a closed OVERVIEW row: its card holds three lines and the 
 const ARM_OV = 84; // OVERVIEW: the arm carries the repo name, the briefing line and the last commits; the column headings match it
 const LEFT = "52%"; // the elbow's share of the width, arm included
 const LINE_IN = `${ROLE.ink}33`; // row lines inside the elbow: ink at 20 % over the frame
-const SPEC_W = 280; // SPEC mode: the width of the elbow's vertical part
+const SPEC_W = 330; // SPEC mode: the width of the elbow's vertical part (files, headings, cross links)
 
 const up = (s) => String(s ?? "").toUpperCase();
 const press = (el, fn) => el.cursor_pointer().hover((s) => s.opacity(0.85)).on_click(() => fn());
@@ -68,7 +72,9 @@ const press = (el, fn) => el.cursor_pointer().hover((s) => s.opacity(0.85)).on_c
 // Where the shown space's repo is (space.js): its fleet entry (Striker's /status, polled by the sidebar), else a
 // coordinator's worktree, else a local lead's folder, else where the space was made.
 function where() {
-  const s = spaces().find((x) => x.active);
+  return whereOf(spaces().find((x) => x.active));
+}
+function whereOf(s) {
   if (!s) return null;
   const terms = spaceTerminals(s, panes(), terminals());
   const leads = s.machine ? [] : terms.filter((t) => t.labels["striker.lead"]);
@@ -105,12 +111,15 @@ async function mainCheckout(machine, path) {
   } catch { return false; }
 }
 
-// OVERVIEW's pick for this place (PICK_KEY), and a change's plan from /repo's view (read from the main checkout)
+// the person's pick for this place (PICK_KEY), and a change's plan from /repo's view (read from the main checkout;
+// an archived change by its date)
 const pickFor = (w) => { const p = shared(PICK_KEY); return samePlace(p, w) ? p : null; };
-function viewPlan(w, topic) {
+function viewPlan(w, topic, archived = null) {
   const r = shared(REPO_KEY);
   if (!samePlace(r, w)) return null;
-  return (r.data?.view?.plans ?? []).find((p) => p.topic === topic) ?? null;
+  const plans = r.data?.view?.plans ?? [];
+  if (archived) return plans.find((p) => p.topic === topic && p.archived === archived) ?? null;
+  return plans.find((p) => p.topic === topic && !p.archived) ?? plans.find((p) => p.topic === topic) ?? null;
 }
 
 // the /overview answer for this place, its rows, and the row that is open (the person's pick, else the default)
@@ -118,22 +127,38 @@ function overviewHere(w) {
   const o = shared(OVERVIEW_KEY);
   return samePlace(o, w) ? o : null;
 }
-// PLAN and SPEC on a main checkout (no plan of its own, nothing picked in OVERVIEW): PLAN reads the vision file,
-// SPEC one spec of the repo's list (the picked one, else the first). null until /overview answered, or nothing to read.
-function mainDoc(w, mode) {
-  const ov = overviewHere(w)?.data;
-  if (!ov) return null;
-  if (mode === "plan") return ov.context?.file ? { file: ov.context.file, title: ov.context.title || ov.context.file } : null;
-  if (mode !== "spec") return null;
-  const list = specList(ov);
-  const m = shared(MAINSPEC_KEY);
-  const s = (samePlace(m, w) ? list.find((x) => x.file === m.file) : null) ?? list[0];
-  return s ? { file: s.file, title: s.label, list } : null;
-}
-// whether the shown place is a checkout without a plan of its own and nothing picked (PLAN and SPEC use mainDoc)
-function onMain(w) {
+
+// the worktree's own plan (/space), null on a main checkout or before /space answered
+function ownPlan(w) {
   const st = shared(SPACE_KEY);
-  return !pickFor(w) && samePlace(st, w) && !!st.data && !st.data.plan;
+  return samePlace(st, w) ? st.data?.plan ?? null : null;
+}
+
+// The place the Bridge shows here in `mode` (nav.js): the person's pick, else the worktree's own change, else (a
+// main checkout) the vision in SPEC and no change in PLAN.
+function placeHere(w, mode) {
+  if (mode === "overview" || !w) return { mode: mode ?? "overview", ctx: null, file: null };
+  const pick = pickFor(w);
+  if (pick) return { mode, ctx: pick.ctx ?? null, file: pick.file ?? null };
+  const own = ownPlan(w);
+  if (own?.topic && !own.legacy) return { mode, ctx: { kind: "change", name: own.topic }, file: null };
+  return { mode, ctx: mode === "spec" ? { kind: "vision" } : null, file: null };
+}
+
+// a change's plan for a context: the worktree's own (live: cards and coordinator), else /repo's (read-only)
+function planFor(w, ctx) {
+  if (ctx?.kind !== "change") return { plan: null, own: false };
+  const own = ownPlan(w);
+  if (!ctx.archived && own?.topic === ctx.name) return { plan: own, own: true };
+  return { plan: viewPlan(w, ctx.name, ctx.archived ?? null), own: false };
+}
+
+// the file the Bridge reads for a place: SPEC the place's file, PLAN the change's plan.md when picked
+function placeDoc(w, place) {
+  const ctx = place.ctx;
+  if (place.mode === "plan") return ctx?.kind === "change" && place.file ? place.file : null;
+  if (place.mode !== "spec") return null;
+  return place.file ?? firstFile(ctx, overviewHere(w)?.data ?? null, planFor(w, ctx).plan);
 }
 
 function openRow(w, rows) {
@@ -190,11 +215,15 @@ export async function pollBridge() {
     const path = await toplevel(w.machine, w.cwd);
     const key = `${w.machine ?? ""}|${w.cwd}`;
     if (lastPlace !== null && lastPlace !== key) {
-      const want = defaultMode(await mainCheckout(w.machine, path));
-      if (shared(PICK_KEY)) setShared(PICK_KEY, null);
-      if (shared(CHOSEN_KEY)) setShared(CHOSEN_KEY, null);
-      if (shared(BRIDGE_KEY) === mode && want !== mode) { setShared(BRIDGE_KEY, want); mode = want; }
-    } else if (lastPlace === null) {
+      // a pick made for the new place (a board entry opened it at a document) keeps it and its mode
+      const pick = shared(PICK_KEY);
+      if (pick && !samePlace(pick, w)) setShared(PICK_KEY, null);
+      if (!pickFor(w)) {
+        const want = defaultMode(await mainCheckout(w.machine, path));
+        if (shared(CHOSEN_KEY)) setShared(CHOSEN_KEY, null);
+        if (shared(BRIDGE_KEY) === mode && want !== mode) { setShared(BRIDGE_KEY, want); mode = want; }
+      }
+    } else if (lastPlace === null && !pickFor(w)) {
       const want = firstMode(mode, await mainCheckout(w.machine, path), !!shared(CHOSEN_KEY));
       if (shared(BRIDGE_KEY) === mode && want !== mode) { setShared(BRIDGE_KEY, want); mode = want; }
     }
@@ -209,9 +238,9 @@ export async function pollBridge() {
       due.repo = { key, at: now };
       await ask(REPO_KEY, `${BASE}/repo?${q}`, w, path);
     }
-    // /overview: in OVERVIEW, and for PLAN (vision) and SPEC (list of specs) on a checkout without a plan
-    const main = onMain(w);
-    if ((mode === "overview" || main) && (lastMode !== mode || due.overview.key !== key || now - due.overview.at >= OVERVIEW_POLL)) {
+    // /overview in every mode: OVERVIEW's rows, and for SPEC and PLAN the vision, its links and the capabilities
+    // each change touches
+    if (lastMode !== mode || due.overview.key !== key || now - due.overview.at >= OVERVIEW_POLL) {
       due.overview = { key, at: now };
       await ask(OVERVIEW_KEY, `${BASE}/overview?${q}`, w, path);
     }
@@ -228,11 +257,10 @@ export async function pollBridge() {
         }
       }
     }
-    const st = shared(SPACE_KEY);
-    const pick = pickFor(w);
-    const spec = pick ? pick.file || (pick.change ? viewPlan(w, pick.change)?.spec : null) || null
-      : samePlace(st, w) ? st.data?.plan?.spec ?? (main ? mainDoc(w, mode)?.file : null) : null;
-    if ((mode === "spec" || (mode === "plan" && main)) && spec) {
+    // the document of the place: SPEC's file, PLAN's plan.md when picked; a legacy plan (no openspec/) its spec
+    const own = ownPlan(w);
+    const spec = own?.legacy && !pickFor(w) ? (mode === "spec" ? own.spec || null : null) : placeDoc(w, placeHere(w, mode));
+    if ((mode === "spec" || mode === "plan") && spec) {
       const dkey = `${key}|${spec}`;
       if (lastMode !== mode || due.doc.key !== dkey || now - due.doc.at >= DOC_POLL) {
         due.doc = { key: dkey, at: now };
@@ -268,17 +296,68 @@ async function ask(key, url, w, path, extra = {}) {
 
 // --- actions ---------------------------------------------------------------------------------------
 
-// The Bridge and Striker's board share the work area: showing the Bridge hides the board. Back on OVERVIEW, PLAN
-// and SPEC show the branch's own plan again; PLAN drops a pick that is only a file (the vision for SPEC).
+// The Bridge and Striker's board share the work area: showing the Bridge hides the board. A mode from a pseudo-tab
+// or command moves from the shown place (nav.js switchMode): a change stays between SPEC and PLAN.
 export function showBridge(mode) {
-  if (!mode) restoreBottom();
-  const pick = shared(PICK_KEY);
-  if (pick && (mode === "overview" || (mode === "plan" && !pick.change))) setShared(PICK_KEY, null);
-  // a mode shown here is the person's choice (pseudo-tab, command, a click in OVERVIEW): the first poll keeps it
+  if (!mode) { restoreBottom(); showMode(null); return; }
+  const w = where();
+  if (!w) { showMode(mode); return; }
+  goPlace(w, switchMode(placeHere(w, shared(BRIDGE_KEY) || mode), mode));
+}
+
+function showMode(mode) {
+  // a mode shown here is the person's choice (pseudo-tab, command, a click): the first poll keeps it
   setShared(CHOSEN_KEY, mode ? { mode } : null);
   setShared(BRIDGE_KEY, mode || null);
   if (mode) setShared(VIEW_KEY, null);
   run("layout.select", { stack: "work-view", child: mode ? "bridge" : "main" });
+}
+
+// Go to a place in the shown space (w): OVERVIEW drops the pick; SPEC and PLAN keep it as this place's pick.
+function goPlace(w, place) {
+  if (!place) return;
+  if (place.mode === "overview" || !w) {
+    if (pickFor(w)) setShared(PICK_KEY, null);
+    showMode(place.mode);
+    return;
+  }
+  setShared(PICK_KEY, { machine: w.machine, cwd: w.cwd, ctx: place.ctx ?? null, file: place.file ?? null });
+  showMode(place.mode);
+}
+
+// Striker's board: select a space and show its Bridge at a place (a needs_you entry's document). false: no place
+// for that space (the board then focuses the terminal).
+export function openPlace(spaceId, place) {
+  const s = spaces().find((x) => x.id === spaceId);
+  const w = whereOf(s);
+  if (!s || !w || !place) return false;
+  run("space.select", { id: spaceId });
+  goPlace(w, place);
+  return true;
+}
+
+// a link that leaves the repo: the system's opener (errors ignored)
+const OPENER = { macos: ["open"], windows: ["cmd", "/c", "start", ""], linux: ["xdg-open"] };
+function openOutside(url) {
+  const [cmd, ...args] = OPENER[window()?.platform] ?? OPENER.linux;
+  exec(cmd, [...args, url]).catch(() => {});
+}
+
+// A link clicked in a shown file: a place in this repo, else the system's opener. TextView may hand a link
+// resolved to a file URL: inside this repo it is taken as repo-relative.
+function followLink(w, file, url, ov) {
+  let href = String(url ?? "");
+  const m = /^file:\/\/\/?(.*)$/i.exec(href);
+  if (m) {
+    const abs = normPath(decodeURIComponent(m[1]));
+    const top = normPath(w.cwd).replace(/^\//, "");
+    const rel = abs.replace(/^\//, "");
+    if (top && rel.toLowerCase().startsWith(`${top.toLowerCase()}/`)) href = `/${rel.slice(top.length + 1)}`;
+  }
+  const t = linkTarget(file, href, ov?.context?.file ?? null);
+  if (!t) return;
+  if (t.outside) { openOutside(t.outside); return; }
+  goPlace(w, t);
 }
 
 // The bottom field is the layout block `bridge-bottom` under the rule block `bridge-rule`. Showing a terminal
@@ -370,8 +449,7 @@ export function checkBottom() {
 export function pickChange(name) {
   const w = where();
   if (!w || !name) return;
-  setShared(PICK_KEY, { machine: w.machine, cwd: w.cwd, change: name, title: name });
-  showBridge("plan");
+  goPlace(w, { mode: "plan", ctx: { kind: "change", name }, file: null });
 }
 
 // lcars.coordinator / lcars.repo (keys.json, herdr-app do): what a click on the plan title or ◂ REPO does
@@ -474,10 +552,14 @@ function card(t, live, readOnly) {
 const elbowCell = (child) => h_flex().w(LEFT).flex_none().items_stretch()
   .child(child)
   .child(div().w(NECK).flex_none());
+// the same inside a column that is already the elbow's width (PLAN with plan.md beside the tasks)
+const fullCell = (child) => h_flex().w_full().flex_none().items_stretch()
+  .child(child)
+  .child(div().w(NECK).flex_none());
 
 // every task has its card on its row; a read-only plan (a change without a worktree, read from the main
 // checkout) shows the same cards, none clickable. The card is as tall as the row.
-function row(t, openN, live, readOnly = false) {
+function row(t, openN, live, readOnly = false, cols = true) {
   const open = openN === t.n;
   const head = h_flex().id(`bridge-task-${t.n}`).w_full().h(ROW).flex_none().gap(10).items_center().px(12)
     .bg(open ? ROLE.bg : ROLE.frame).text_color(open ? ROLE.active : ROLE.ink).cursor_pointer()
@@ -487,6 +569,7 @@ function row(t, openN, live, readOnly = false) {
     .child(div().flex_none().text_size(TEXT_BODY).font_weight(700).child(open ? "▾" : "▸"));
   const frame = v_flex().flex_1().min_w(0).bg(ROLE.frame).child(head).when(open, (el) => el.child(stepList(t)));
   const col = planCard(t).col;
+  if (!cols) return h_flex().id(`bridge-row-${t.n}`).w_full().flex_none().items_stretch().child(fullCell(frame));
   return h_flex().id(`bridge-row-${t.n}`).w_full().flex_none().items_stretch()
     .child(elbowCell(frame))
     .child(div().w(GAP).flex_none())
@@ -495,24 +578,29 @@ function row(t, openN, live, readOnly = false) {
 }
 
 // rows are separated by 2 px lines: darker orange inside the elbow, dark gray under the columns
-const line = (i) => h_flex().id(`bridge-line-${i}`).w_full().h(2).flex_none()
-  .child(elbowCell(div().flex_1().h_full().bg(ROLE.frame).child(div().size_full().bg(LINE_IN))))
-  .child(div().w(GAP).flex_none())
-  .child(div().flex_1().h_full().bg(ROLE.track));
+const line = (i, cols = true) => cols
+  ? h_flex().id(`bridge-line-${i}`).w_full().h(2).flex_none()
+    .child(elbowCell(div().flex_1().h_full().bg(ROLE.frame).child(div().size_full().bg(LINE_IN))))
+    .child(div().w(GAP).flex_none())
+    .child(div().flex_1().h_full().bg(ROLE.track))
+  : h_flex().id(`bridge-line-${i}`).w_full().h(2).flex_none()
+    .child(fullCell(div().flex_1().h_full().bg(ROLE.frame).child(div().size_full().bg(LINE_IN))));
 
 // the three square column headings
 const columnHeads = () => h_flex().flex_1().min_w(0).h_full().gap(GAP).children(COLUMNS.map(([st, word, color]) =>
   div().id(`bridge-col-${st}`).flex_1().min_w(0).h_full().bg(color).flex().items_end().justify_end().px(10).pb(4)
     .text_color(ROLE.ink).text_size(HEAD).font_weight(700).child(word)));
 
-// the elbow's arm with a title (clickable when it does something), and the three square column headings
-function header(title, onTitle) {
-  const arm = div().id("bridge-title").w(LEFT).h_full().flex_none().bg(ROLE.frame).rounded_tl(OUTER)
-    .flex().items_center().pl(OUTER).pr(12).text_color(ROLE.ink).text_size(TITLE).font_weight(700)
-    .child(div().min_w(0).truncate().child(up(title)));
+// the elbow's arm with a title (breadcrumbs) and its pills, and on the right the three square column headings (or
+// what stands in their place)
+function header(titleEl, pills = [], right = null) {
+  const arm = h_flex().id("bridge-title").w(LEFT).h_full().flex_none().bg(ROLE.frame).rounded_tl(OUTER)
+    .items_center().gap(8).pl(OUTER).pr(8).text_color(ROLE.ink).text_size(TITLE).font_weight(700)
+    .child(titleEl)
+    .child(armPills(pills));
   return h_flex().w_full().h(ARM).flex_none().gap(GAP)
-    .child(onTitle ? press(arm, onTitle) : arm)
-    .child(columnHeads());
+    .child(arm)
+    .child(right ?? columnHeads());
 }
 
 // under the arm: the elbow goes on down, and the concave corner turns into the black of the rows
@@ -578,8 +666,11 @@ function struck(md) {
   return out;
 }
 
-function part(p, j) {
-  const md = () => TextView.markdown(`bridge-spec-md-${j}`, p.md);
+function part(p, j, onLink) {
+  const md = () => {
+    const t = TextView.markdown(`bridge-spec-md-${j}`, p.md);
+    return onLink ? t.on_link_click((url) => onLink(url)) : t;
+  };
   if (p.kind === "added") {
     return h_flex().id(`bridge-spec-${j}`).w_full().flex_none().items_stretch()
       .child(div().w(4).flex_none().bg(ROLE.working))
@@ -595,13 +686,46 @@ function part(p, j) {
 const pill = (a, r) => div().flex_none().px(6).rounded(4).bg(ROLE.bg).text_size(TEXT_MIN).font_weight(700)
   .text_color(ROLE.working).child(`+${a} −${r}`);
 
-// a file of SPEC's list on main: like a heading row, in bold, open (black) while it is the one shown
+// a file of the context: like a heading row, in bold, open (black) while it is the one shown; a delta's file
+// carries a pill to its capability
 function fileRow(f, k, on, onClick) {
-  return h_flex().id(`bridge-file-${k}`).w_full().h(TOUCH).flex_none().gap(6).items_center().px(12)
+  return h_flex().id(`bridge-file-${k}`).w_full().h(TOUCH).flex_none().gap(6).items_center().pl(12).pr(4)
     .bg(on ? ROLE.bg : ROLE.frame).text_color(on ? ROLE.frame : ROLE.ink).cursor_pointer()
     .on_click(() => onClick())
-    .child(div().flex_1().min_w(0).truncate().text_size(TEXT_BODY).font_weight(700).child(up(`${on ? "▾ " : "▸ "}${f.label}`)));
+    .child(div().flex_1().min_w(0).truncate().text_size(TEXT_BODY).font_weight(700).child(up(`${on ? "▾ " : "▸ "}${f.label}`)))
+    .when(!!f.pill, (el) => el.child(ovButton(`bridge-file-pill-${k}`, f.pill.word, f.pill.fn, on)));
 }
+
+// a cross link section's label: small black words on the elbow, a gap above
+const secRow = (id, word) => div().id(id).w_full().flex_none().bg(ROLE.frame).px(12).pt(12).pb(2).text_size(TEXT_MIN)
+  .font_weight(700).text_color(ROLE.ink).child(up(word));
+
+// a cross link: "→ LABEL" on the elbow, pressable; dim (archived), warn (not in the vision: red mark), a pill
+function linkRow(id, x) {
+  const el = h_flex().id(id).w_full().h(TOUCH).flex_none().gap(6).items_center().pl(12).pr(4).bg(ROLE.frame)
+    .text_color(x.dim ? `${ROLE.ink}99` : ROLE.ink)
+    .when(!!x.warn, (e) => e.child(div().w(10).h(10).flex_none().rounded(5).bg(ROLE.alert)))
+    .child(div().flex_1().min_w(0).truncate().text_size(TEXT_BODY).font_weight(700).child(up(`${x.note ? "" : "→ "}${x.label}`)))
+    .when(!!x.meta, (e) => e.child(div().flex_none().text_size(TEXT_MIN).child(up(x.meta))))
+    .when(!!x.pill, (e) => e.child(ovButton(`${id}-pill`, x.pill.word, x.pill.fn)));
+  return x.onClick ? press(el, x.onClick) : el;
+}
+
+// the breadcrumbs in an arm: REPO › CONTEXT › FILE, the segments with a place pressable
+function crumbBar(cs, onGo) {
+  const kids = [];
+  cs.forEach((c, k) => {
+    if (k) kids.push(div().flex_none().opacity(0.6).child("›"));
+    const seg = div().id(`bridge-crumb-${k}`).flex_none().when(k === cs.length - 1, (e) => e.flex_shrink(1).min_w(0).truncate())
+      .child(c.text);
+    kids.push(c.to ? press(seg.underline(), () => onGo(c.to)) : seg);
+  });
+  return h_flex().flex_1().min_w(0).gap(8).items_center().overflow_hidden().text_size(TITLE).font_weight(700).children(kids);
+}
+
+// the arm's pills (counterpart, coordinator, plan.md): black with orange words on the orange arm
+const armPills = (pills) => h_flex().flex_none().gap(2).items_center()
+  .children((pills ?? []).map((p, k) => ovButton(`bridge-arm-pill-${k}`, p.word, p.fn)));
 
 function headRow(h, i, on, onClick, indent = false) {
   return h_flex().id(`bridge-head-${i}`).w_full().h(TOUCH).flex_none().gap(6).items_center().px(12).when(indent, (el) => el.pl(28))
@@ -614,16 +738,33 @@ function headRow(h, i, on, onClick, indent = false) {
 const headLine = (i) => div().id(`bridge-headline-${i}`).w_full().h(2).flex_none().bg(ROLE.frame)
   .child(div().size_full().bg(LINE_IN));
 
-function specView(plan, w, onTitle, scroll) {
-  const file = plan.spec;
-  const name = plan.title || plan.topic;
-  if (!file) return notice(`NO SPEC FOR PLAN ${name}`, ROLE.frame);
+// The document /doc read for `file` in this place: { mine (the answer), doc (its data), parts, heads, a, r }.
+function docFor(w, file) {
   const d = shared(DOC_KEY);
   const mine = samePlace(d, w) && d.file === file ? d : null;
   const doc = mine?.data ?? null;
-  const { parts, heads, a, r } = doc ? specParts(doc) : { parts: [], heads: [], a: 0, r: 0 };
-  // before /doc answers: the branch plan's headings from /space (a picked plan or file brings its own, or none)
-  const early = plan.headings ?? shared(SPACE_KEY)?.data?.spec_headings ?? [];
+  return { mine, doc, ...(doc ? specParts(doc) : { parts: [], heads: [], a: 0, r: 0 }) };
+}
+
+// the reading area: the file's parts, or what keeps it from showing
+function readerEl(id, d, scroll, onLink) {
+  return v_flex().id(id).flex_1().min_w(0).h_full().overflow_y_scrollbar()
+    .when(!!scroll, (el) => el.track_scroll(scroll)).pt(10).pr(16).pb(16).gap(10)
+    .when(!d.doc, (el) => el.child(div().text_size(TEXT_BODY).font_weight(700).text_color(d.mine?.error ? ROLE.alert : ROLE.neutral)
+      .child(d.mine?.error ? up(`UNREADABLE: ${d.mine.error}`) : "READING …")))
+    .when(!!d.doc && !d.parts.length, (el) => el.child(div().text_size(TEXT_BODY).font_weight(700).text_color(ROLE.neutral).child("FILE IS EMPTY")))
+    .children(d.parts.map((p, j) => part(p, j, onLink)));
+}
+
+// SPEC: `spec` is { file, title | crumbs (with onGo), files: [{ label, file, onClick, pill }], cross: [{ section } |
+// link rows], pills: [{ word, fn }], onLink, headings (before /doc answers) }.
+function specView(spec, w, scroll) {
+  const file = spec.file;
+  if (!file) return notice(`NO FILE FOR ${spec.title ?? "THIS PLACE"}`, ROLE.frame);
+  const dd = docFor(w, file);
+  const { mine, doc, parts, heads, a, r } = dd;
+  // before /doc answers: the headings the caller knows (the branch plan's from /space), else none
+  const early = spec.headings ?? [];
   const listed = doc ? heads : early.map((t) => ({ title: t, child: null, a: 0, r: 0 }));
   const at = shared(AT_KEY);
   const cur = at && at.file === file && at.i < listed.length ? at.i : 0;
@@ -641,12 +782,12 @@ function specView(plan, w, onTitle, scroll) {
   };
 
   const rows = [];
-  if (plan.files) {
-    // a list of files (SPEC on main): one row per file, the shown one open with its headings under it
-    plan.files.forEach((f, k) => {
+  if (spec.files?.length) {
+    // the context's files: one row per file, the shown one open with its headings under it
+    spec.files.forEach((f, k) => {
       if (k > 0) rows.push(headLine(`f${k}`));
       const on = f.file === file;
-      rows.push(fileRow(f, k, on, () => setShared(MAINSPEC_KEY, { machine: w.machine, cwd: w.cwd, file: f.file })));
+      rows.push(fileRow(f, k, on, f.onClick));
       if (on) listed.forEach((h, i) => {
         rows.push(headLine(`f${k}-${i}`));
         rows.push(headRow(h, i, i === cur, (cx) => go(i, cx), true));
@@ -658,31 +799,32 @@ function specView(plan, w, onTitle, scroll) {
       rows.push(headRow(h, i, i === cur, (cx) => go(i, cx)));
     });
   }
+  // the cross links under the files
+  (spec.cross ?? []).forEach((x, k) => {
+    rows.push(x.section ? secRow(`bridge-sec-${k}`, x.section) : linkRow(`bridge-link-${k}`, x));
+  });
 
   const dirty = a + r > 0;
   const arm = h_flex().id("bridge-title").w_full().h(ARM).flex_none().bg(ROLE.frame).rounded_tl(OUTER)
     .items_center().pl(OUTER).pr(16).gap(12).text_color(ROLE.ink)
-    .child(div().flex_1().min_w(0).truncate().text_size(TITLE).font_weight(700).child(up(`${plan.kind ?? "SPEC"} · ${name}`)))
+    .child(spec.crumbs ? crumbBar(spec.crumbs, spec.onGo)
+      : div().flex_1().min_w(0).truncate().text_size(TITLE).font_weight(700).child(up(`SPEC · ${spec.title ?? file}`)))
+    .child(armPills(spec.pills))
     .child(v_flex().flex_none().items_end()
       .child(div().text_size(TEXT_MIN).child(file))
       .child(h_flex().gap(4).items_center().text_size(TEXT_MIN).font_weight(700)
         .child(dirty ? "WORKTREE DIRTY ·" : "NO CHANGES VS HEAD")
         .when(dirty, (el) => el.child(pill(a, r)).child("VS HEAD"))));
 
-  const reader = v_flex().id("bridge-spec").flex_1().min_w(0).h_full().overflow_y_scrollbar()
-    .when(!!scroll, (el) => el.track_scroll(scroll)).pt(10).pr(16).pb(16).gap(10)
-    .when(!doc, (el) => el.child(div().text_size(TEXT_BODY).font_weight(700).text_color(mine?.error ? ROLE.alert : ROLE.neutral)
-      .child(mine?.error ? up(`SPEC UNREADABLE: ${mine.error}`) : "READING SPEC …")))
-    .when(!!doc && !parts.length, (el) => el.child(div().text_size(TEXT_BODY).font_weight(700).text_color(ROLE.neutral).child("SPEC IS EMPTY")))
-    .children(parts.map(part));
+  const reader = readerEl("bridge-spec", dd, scroll, spec.onLink);
 
   return v_flex().id("bridge").size_full().bg(ROLE.bg)
     .when(!!(doc && mine.error), (el) => el.child(div().w_full().pb(4).text_size(TEXT_MIN).font_weight(700).text_color(ROLE.alert)
-      .truncate().child(up(`SPEC UNREADABLE: ${mine.error}`))))
-    .child(onTitle ? press(arm, onTitle) : arm)
+      .truncate().child(up(`UNREADABLE: ${mine.error}`))))
+    .child(arm)
     .child(h_flex().w_full().flex_1().min_h(0).items_stretch()
       .child(v_flex().id("bridge-heads").w(SPEC_W).flex_none().h_full().overflow_y_scrollbar()
-        .when(!listed.length && !plan.files, (el) => el.child(div().w_full().h(TOUCH).flex_none().bg(ROLE.frame).flex().items_center().px(12)
+        .when(!rows.length, (el) => el.child(div().w_full().h(TOUCH).flex_none().bg(ROLE.frame).flex().items_center().px(12)
           .text_size(TEXT_BODY).font_weight(700).text_color(ROLE.ink).child("NO HEADINGS")))
         .children(rows)
         .child(div().id("bridge-foot").w_full().flex_1().min_h(INNER).bg(ROLE.frame).rounded_bl(INNER)))
@@ -697,8 +839,6 @@ export function bridge(now, scroll) {
   if (!w) return notice("NO FOLDER FOR THIS SPACE", ROLE.neutral);
   const mode = shared(BRIDGE_KEY);
   if (mode === "overview") return overviewView(w, now);
-  const pick = pickFor(w);
-  if (pick) return pickView(pick, w, mode, scroll);
   const st = shared(SPACE_KEY);
   if (!samePlace(st, w)) return notice("SCANNING …", ROLE.neutral);
   const data = st.data;
@@ -707,67 +847,178 @@ export function bridge(now, scroll) {
     return notice(text, text === "NO REPO FOR THIS SPACE" ? ROLE.neutral : ROLE.alert);
   }
   const plan = data.plan;
-  if (!plan) {
-    // a checkout without a plan (main): PLAN reads the vision, SPEC lists every spec of the repo
-    if (!pickFor(w) && (mode === "plan" || mode === "spec")) {
-      const md = mainDoc(w, mode);
-      if (md) return specView({ spec: md.file, title: md.title, headings: [], files: md.list ?? null,
-        kind: mode === "plan" ? "VISION" : "SPEC" }, w, null, scroll);
-      const ov = overviewHere(w);
-      if (!ov) return notice("SCANNING …", ROLE.neutral);
-      if (ov.data && mode === "plan") return notice("NO VISION FOUND (README OR CONTEXT FILE)", ROLE.frame);
-      if (ov.data && mode === "spec") return notice("NO SPECS IN THIS REPO", ROLE.frame);
+  // a legacy plan (docs/superpowers, no openspec/) with nothing picked: its spec and tasks as before
+  if (plan?.legacy && !pickFor(w)) {
+    const coord = plan.coordinator || data.coordinator || null;
+    const pills = coord ? [{ word: "COORD ▸", fn: () => setBottom({ kind: "terminal", address: coord, label: `COORDINATOR · ${up(plan.title || plan.topic)}` }) }] : [];
+    if (mode === "spec") return specView({ file: plan.spec, title: plan.title || plan.topic, headings: data.spec_headings ?? [], pills }, w, scroll);
+    return planView(plan, { title: plan.title || plan.topic, pills, error: st.error, warnings: data.warnings });
+  }
+  const place = placeHere(w, mode);
+  if (mode === "spec") return contextView(place, w, scroll);
+  return planPlace(place, w, scroll);
+}
+
+// the repo's name for the breadcrumbs
+const repoHere = (w) => repoName(shared(FLEET_KEY)?.repos ?? [], w.machine, overviewHere(w)?.path ?? w.cwd);
+
+// a change's coordinator terminal as a COORD ▸ pill: the worktree's own, else the one /overview lists
+function coordPill(w, ctx) {
+  if (ctx?.kind !== "change" || ctx.archived) return null;
+  const { plan, own } = planFor(w, ctx);
+  const data = samePlace(shared(SPACE_KEY), w) ? shared(SPACE_KEY).data : null;
+  const fromOv = (overviewHere(w)?.data?.inventory?.changes ?? []).find((c) => c?.name === ctx.name)?.agent ?? null;
+  const coord = (own ? plan?.coordinator || data?.coordinator : plan?.coordinator) || fromOv || null;
+  if (!coord) return null;
+  return { word: "COORD ▸", fn: () => setBottom({ kind: "terminal", address: coord, label: `COORDINATOR · ${up(ctx.name)}` }) };
+}
+
+// SPEC of a place: the context's files, the open file's headings, the cross links; breadcrumbs and pills on the arm
+function contextView(place, w, scroll) {
+  const o = overviewHere(w);
+  const ov = o?.data ?? null;
+  const ctx = place.ctx;
+  const { plan, own } = planFor(w, ctx);
+  if (!ov && ctx?.kind !== "change") {
+    if (!o) return notice("SCANNING …", ROLE.neutral);
+    const text = repoNotice(o.error);
+    return notice(text, text === "NO REPO FOR THIS SPACE" ? ROLE.neutral : ROLE.alert);
+  }
+  const files = contextFiles(ctx, ov, plan);
+  if (!files.length) {
+    return notice(ctx?.kind === "vision" ? "NO VISION FOUND (README OR CONTEXT FILE)" : "NOTHING TO SHOW HERE", ROLE.frame);
+  }
+  const file = place.file ?? firstFile(ctx, ov, plan);
+  const go = (p) => goPlace(w, p);
+  const toCap = (path) => ({ mode: "spec", ctx: { kind: "capability", path }, file: null });
+  const rows = files.map((f) => ({ ...f, onClick: () => go({ mode: "spec", ctx, file: f.file }),
+    pill: f.cap ? { word: "SPEC ▸", fn: () => go(toCap(f.cap)) } : null }));
+  const cross = [];
+  if (ctx?.kind === "vision") {
+    const v = visionSpecs(ov);
+    cross.push({ section: "LINKED SPECS" });
+    if (v.linked.length) v.linked.forEach((l) => cross.push({ label: l.title, meta: l.title.toLowerCase() === l.path.toLowerCase() ? "" : l.path, onClick: () => go(toCap(l.path)) }));
+    else cross.push({ label: "THE VISION LINKS NO SPEC", note: true });
+    if (v.missing.length) {
+      cross.push({ section: "NOT IN VISION" });
+      v.missing.forEach((p) => cross.push({ label: p, warn: true, onClick: () => go(toCap(p)) }));
     }
-    return notice(`NO PLAN FOR BRANCH ${data.branch || w.branch || "?"}`, ROLE.frame, st.error ? `REPO UNREADABLE: ${st.error}` : null);
+  } else if (ctx?.kind === "capability") {
+    const cb = changedBy(ctx.path, ov);
+    cross.push({ section: "CHANGED BY" });
+    cb.open.forEach((name) => {
+      const c = { kind: "change", name };
+      cross.push({ label: name, onClick: () => go({ mode: "spec", ctx: c, file: null }), pill: { word: "PLAN ▸", fn: () => go({ mode: "plan", ctx: c, file: null }) } });
+    });
+    cb.archived.forEach((a) => cross.push({ label: a.name, meta: a.date, dim: true,
+      onClick: () => go({ mode: "spec", ctx: { kind: "change", name: a.name, archived: a.date }, file: null }) }));
+    if (!cb.open.length && !cb.archived.length) cross.push({ label: "NO CHANGE TOUCHES IT", note: true });
+  } else if (ctx?.kind === "change" && ctx.archived) {
+    cross.push({ section: `ARCHIVED ${ctx.archived}` });
   }
-
-  const coord = plan.coordinator || data.coordinator || null;
-  const onTitle = coord ? () => setBottom({ kind: "terminal", address: coord, label: `COORDINATOR · ${up(plan.title || plan.topic)}` }) : null;
-  if (mode === "spec") return specView(plan, w, onTitle, scroll);
-  return planView(plan, { onTitle, error: st.error, warnings: data.warnings });
+  const label = files.find((f) => f.file === file)?.label ?? null;
+  const pills = [];
+  if (ctx?.kind === "change") pills.push({ word: "PLAN ▸", fn: () => go({ mode: "plan", ctx, file: null }) });
+  const cp = coordPill(w, ctx);
+  if (cp) pills.push(cp);
+  return specView({ file, files: rows, cross, crumbs: crumbs(place, repoHere(w), label), onGo: go, pills,
+    headings: own && file === plan?.spec ? shared(SPACE_KEY)?.data?.spec_headings ?? [] : [],
+    onLink: (url) => followLink(w, file, url, ov) }, w, scroll);
 }
 
-// PLAN or SPEC for what OVERVIEW picked: a change without a worktree, read from the main checkout (/repo's view),
-// read-only: no cards, no coordinator click; or the vision file in SPEC.
-function pickView(pick, w, mode, scroll) {
-  if (!pick.change) {
-    if (mode === "spec" && pick.file) return specView({ spec: pick.file, title: pick.title || pick.file, headings: [] }, w, null, scroll);
-    return notice("NOTHING PICKED", ROLE.neutral);
-  }
+// PLAN of a place: a change's tasks (live in its own worktree, else read-only from /repo) or its plan.md; without a
+// change the list of open changes to pick from
+function planPlace(place, w, scroll) {
+  const ctx = place.ctx;
+  const go = (p) => goPlace(w, p);
+  const repo = repoHere(w);
+  if (ctx?.kind !== "change") return pickList(w, place, go, repo);
+  const { plan, own } = planFor(w, ctx);
   const r = shared(REPO_KEY);
-  if (!samePlace(r, w)) return notice("SCANNING …", ROLE.neutral);
-  const vp = viewPlan(w, pick.change);
-  if (!vp) return notice(r.error ? repoNotice(r.error) : `NO CHANGE ${pick.change}`, r.error ? ROLE.alert : ROLE.frame);
-  const plan = { ...vp, title: vp.title || vp.topic };
-  if (mode === "spec") return specView({ ...plan, headings: [] }, w, null, scroll);
-  return planView(plan, { error: r.error, warnings: [], readOnly: true });
+  if (!plan) {
+    if (!own && !samePlace(r, w)) return notice("SCANNING …", ROLE.neutral);
+    return notice(r?.error ? repoNotice(r.error) : `NO CHANGE ${ctx.name}`, r?.error ? ROLE.alert : ROLE.frame);
+  }
+  const planMd = `${changeDir(ctx)}/plan.md`;
+  const showMd = !!place.file;
+  const pills = [{ word: "SPEC ▸", fn: () => go({ mode: "spec", ctx, file: null }) },
+    showMd ? { word: "CARDS ▸", fn: () => go({ mode: "plan", ctx, file: null }) } : { word: "PLAN.MD ▸", fn: () => go({ mode: "plan", ctx, file: planMd }) }];
+  const cp = coordPill(w, ctx);
+  if (cp) pills.push(cp);
+  const st = shared(SPACE_KEY);
+  const cs = crumbs(place, repo, null);
+  if (showMd) cs[cs.length - 1] = { text: "PLAN.MD", to: null };
+  else if (!own) cs[cs.length - 1] = { text: "PLAN · READ-ONLY", to: null };
+  return planView({ ...plan, title: plan.title || plan.topic }, { crumbs: cs, onGo: go, pills,
+    error: own ? st?.error : r?.error, warnings: own ? st?.data?.warnings : [], readOnly: !own,
+    reader: showMd ? { file: place.file, d: docFor(w, place.file), scroll, onLink: (url) => followLink(w, place.file, url, overviewHere(w)?.data) } : null });
 }
 
-function planView(plan, { onTitle = null, error = null, warnings = [], readOnly = false } = {}) {
+// PLAN without a change (a main checkout): PICK A CHANGE, one row per open change with its ticks
+function pickList(w, place, go, repo) {
+  const o = overviewHere(w);
+  if (!o) return notice("SCANNING …", ROLE.neutral);
+  const changes = o.data?.inventory?.changes ?? [];
+  const rows = [];
+  changes.forEach((c, i) => {
+    if (i > 0) rows.push(line(`pick-${i}`));
+    const head = h_flex().id(`bridge-pick-${i}`).w_full().h(ROW).flex_none().gap(10).items_center().px(12).bg(ROLE.frame)
+      .text_color(ROLE.ink)
+      .child(ovOval(changeColor(c), c.state === "needs_you"))
+      .child(div().flex_1().min_w(0).truncate().text_size(TEXT_BODY).font_weight(700)
+        .child(up(`${c.name} · ${Number(c.done) || 0}/${Number(c.total) || 0}`)))
+      .child(div().flex_none().text_size(TEXT_BODY).font_weight(700).child("▸"));
+    rows.push(elbowCell(press(div().flex_1().min_w(0).child(head), () => go({ mode: "plan", ctx: { kind: "change", name: c.name }, file: null }))));
+  });
+  return v_flex().id("bridge").size_full().bg(ROLE.bg)
+    .child(header(crumbBar(crumbs(place, repo), go), []))
+    .child(neck())
+    .child(v_flex().id("bridge-rows").w_full().flex_1().min_h(0).overflow_y_scrollbar()
+      .when(!changes.length, (el) => el.child(elbowCell(div().flex_1().h(ROW).bg(ROLE.frame).flex().items_center().px(12)
+        .text_size(TEXT_BODY).font_weight(700).text_color(ROLE.ink).child(o.data ? "NO OPEN CHANGES" : up(repoNotice(o.error))))))
+      .children(rows)
+      .child(foot()));
+}
+
+function planView(plan, { title = null, crumbs: cs = null, onGo = null, pills = [], error = null, warnings = [], readOnly = false,
+  reader = null } = {}) {
   const tasks = (plan.tasks ?? []).map((t) => ({ ...t, topic: plan.topic }));
   const live = new Map(agents().map((a) => [a.address, a]));
   const chosen = shared(OPEN_KEY);
   const openN = chosen && chosen.topic === plan.topic ? chosen.n : current(tasks);
 
   const warn = (warnings ?? []).filter(Boolean).map(String);
+  const cols = !reader;
   const rows = [];
   tasks.forEach((t, i) => {
-    if (i > 0) rows.push(line(i));
-    rows.push(row(t, openN, live, readOnly));
+    if (i > 0) rows.push(line(i, cols));
+    rows.push(row(t, openN, live, readOnly, cols));
   });
-  const title = `${plan.title || plan.topic}${readOnly ? " · READ-ONLY" : ""}`;
+  const titleEl = cs ? crumbBar(cs, onGo)
+    : div().min_w(0).flex_1().truncate().child(up(`${title ?? plan.title ?? plan.topic}${readOnly ? " · READ-ONLY" : ""}`));
+  const empty = (cell) => cell(div().flex_1().h(ROW).bg(ROLE.frame).flex().items_center().px(12)
+    .text_size(TEXT_BODY).font_weight(700).text_color(ROLE.ink).child("NO TASKS IN PLAN"));
+  const list = (cell) => v_flex().id("bridge-rows").w_full().flex_1().min_h(0).overflow_y_scrollbar()
+    .when(!tasks.length, (el) => el.child(empty(cell)))
+    .children(rows)
+    .child(cols ? foot() : h_flex().id("bridge-foot").w_full().flex_1().min_h(INNER).items_stretch()
+      .child(fullCell(div().flex_1().bg(ROLE.frame).rounded_bl(INNER))));
+  const right = reader
+    ? div().id("bridge-col-md").flex_1().min_w(0).h_full().bg(ROLE.neutral).flex().items_end().justify_end().px(10).pb(4)
+      .text_color(ROLE.ink).text_size(HEAD).font_weight(700).child(div().truncate().child(`PLAN.MD · ${reader.file}`))
+    : columnHeads();
   return v_flex().id("bridge").size_full().bg(ROLE.bg)
     .when(!!error, (el) => el.child(div().w_full().pb(4).text_size(TEXT_MIN).font_weight(700).text_color(ROLE.alert).truncate()
       .child(up(`REPO UNREADABLE: ${error}`))))
     .when(warn.length > 0, (el) => el.child(div().w_full().pb(4).text_size(TEXT_MIN).font_weight(700).text_color(ROLE.alert).truncate()
       .child(up(warn.join(" · ")))))
-    .child(header(title, onTitle))
+    .child(header(titleEl, pills, right))
     .child(neck())
-    .child(v_flex().id("bridge-rows").w_full().flex_1().min_h(0).overflow_y_scrollbar()
-      .when(!tasks.length, (el) => el.child(elbowCell(div().flex_1().h(ROW).bg(ROLE.frame).flex().items_center().px(12)
-        .text_size(TEXT_BODY).font_weight(700).text_color(ROLE.ink).child("NO TASKS IN PLAN"))))
-      .children(rows)
-      .child(foot()));
+    .when(cols, (el) => el.child(list(elbowCell)))
+    .when(!cols, (el) => el.child(h_flex().w_full().flex_1().min_h(0).items_stretch()
+      .child(v_flex().w(LEFT).flex_none().h_full().child(list(fullCell)))
+      .child(div().w(GAP).flex_none())
+      .child(readerEl("bridge-plan-md", reader.d, reader.scroll, reader.onLink))));
 }
 
 // --- OVERVIEW mode ---------------------------------------------------------------------------------
@@ -892,17 +1143,18 @@ function changeBody(i, c, vp, w) {
   return ovBody(i, kids);
 }
 
-// a click on a change: its worktree's own space (selected, PLAN there), else PLAN read-only from the main checkout
+// PLAN ▸ on a change: its worktree's own space (selected, PLAN of its change there), else PLAN read-only from the
+// main checkout
 function openChange(c, legacy, w, repo) {
+  const place = { mode: "plan", ctx: { kind: "change", name: c.name }, file: null };
   const sp = legacy ? null : changeSpace(c, spaces(), repo, w.machine);
-  if (sp) {
-    run("space.select", { id: sp.id });
-    showBridge("plan");
-    return;
-  }
-  setShared(PICK_KEY, { machine: w.machine, cwd: w.cwd, change: c.name, title: c.title || c.name });
-  showBridge("plan");
+  if (sp && openPlace(sp.id, place)) return;
+  goPlace(w, place);
 }
+
+// two pills on a row's head (SPEC ▸ and PLAN ▸)
+const ovButtons = (list, onBlack) => h_flex().flex_none().gap(0).items_center()
+  .children(list.filter(Boolean).map(([id, word, fn]) => ovButton(id, word, fn, onBlack)));
 
 function overviewView(w, now) {
   const o = overviewHere(w);
@@ -926,12 +1178,11 @@ function overviewView(w, now) {
       const ctx = r.context;
       const body = ovBody(i, [
         ovLine("bridge-ov-lead", ctx?.lead || "NO VISION FOUND (README OR CONTEXT FILE)"),
-        ...(ctx?.file ? [h_flex().w_full().px(6).pt(4).child(ovButton("bridge-ov-spec", `${up(ctx.file)} IN SPEC ▸`, () => {
-          setShared(PICK_KEY, { machine: w.machine, cwd: w.cwd, file: ctx.file, title: ctx.title || ctx.file });
-          showBridge("spec");
-        }))] : []),
+        ...(ctx?.file ? [ovLine("bridge-ov-vision-file", ctx.file, { size: TEXT_MIN, dim: true })] : []),
       ]);
-      els.push(ovRow(i, { open: isOpen, onToggle: toggle(r.key), oval: ovOval(ROLE.ink), label: `VISION · ${ctx?.title || "—"}`, body }));
+      els.push(ovRow(i, { open: isOpen, onToggle: toggle(r.key), oval: ovOval(ROLE.ink), label: `VISION · ${ctx?.title || "—"}`, body,
+        extra: ctx?.file ? (onBlack) => ovButton("bridge-ov-spec", "SPEC ▸",
+          () => goPlace(w, { mode: "spec", ctx: { kind: "vision" }, file: null }), onBlack) : null }));
     } else if (r.kind === "change") {
       const c = r.change;
       const vp = viewPlan(w, c.name);
@@ -939,7 +1190,9 @@ function overviewView(w, now) {
       const ready = changeStatus(c) === "ready" ? READY_TEXT : null;
       const label = [c.name, `${Number(c.done) || 0}/${Number(c.total) || 0}`, after, ready].filter(Boolean).join(" · ");
       els.push(ovRow(i, { open: isOpen, onToggle: toggle(r.key), oval: ovOval(changeColor(c), c.state === "needs_you"), label,
-        extra: (onBlack) => ovButton(`bridge-ov-plan-${i}`, "PLAN ▸", () => openChange(c, r.legacy, w, repo), onBlack),
+        extra: (onBlack) => ovButtons([
+          r.legacy ? null : [`bridge-ov-spec-${i}`, "SPEC ▸", () => goPlace(w, { mode: "spec", ctx: { kind: "change", name: c.name }, file: null })],
+          [`bridge-ov-plan-${i}`, "PLAN ▸", () => openChange(c, r.legacy, w, repo)]], onBlack),
         body: changeBody(i, c, vp, w), card: changeCard(c, items, vp, o.path ?? w.cwd, i) }));
     } else if (r.kind === "register") {
       const n = r.items.length;
@@ -947,9 +1200,22 @@ function overviewView(w, now) {
       const card = n ? { col: "needs_you", el: ovCard(`bridge-ov-card-${i}`, ROLE.alert, [[registerSummary(r.items), ROLE.text, true]], { blink: true }) } : null;
       els.push(ovRow(i, { open: isOpen, onToggle: toggle(r.key), oval: ovOval(n ? ROLE.alert : ROLE.neutral, n > 0),
         label: `REGISTER · ${n ? `${n} OPEN ITEM${n > 1 ? "S" : ""}` : "NO OPEN ITEMS"}`, body, card }));
+    } else if (r.kind === "capabilities") {
+      const miss = new Set(r.missing);
+      const body = ovBody(i, r.list.map((c, k) => press(ovLine(`bridge-ov-cap-${k}`,
+        `→ ${c.path}${Number(c.requirements) ? ` · ${c.requirements} REQ` : ""}${miss.has(c.path) ? " · NOT IN VISION" : ""}`),
+      () => goPlace(w, { mode: "spec", ctx: { kind: "capability", path: c.path }, file: null }))));
+      const n = r.list.length, m = r.missing.length;
+      // neutral; outlined red while the vision does not link every capability
+      const oval = div().w(24).h(14).flex_none().rounded(7).bg(ROLE.neutral).border(2).border_color(m ? ROLE.alert : ROLE.ink);
+      els.push(ovRow(i, { open: isOpen, onToggle: toggle(r.key), oval,
+        label: `CAPABILITIES · ${n}${m ? ` · ${m} NOT IN VISION` : ""}`, body }));
     } else if (r.kind === "done") {
       const list = newestFirst(r.archived);
-      const body = ovBody(i, list.length ? list.map((a, k) => ovLine(`bridge-ov-arch-${k}`, `☑ ${a.name}${a.date ? ` · ${a.date}` : ""}`))
+      const body = ovBody(i, list.length ? list.map((a, k) => {
+        const el = ovLine(`bridge-ov-arch-${k}`, `☑ ${a.name}${a.date ? ` · ${a.date}` : ""}`);
+        return a.date ? press(el, () => goPlace(w, { mode: "spec", ctx: { kind: "change", name: a.name, archived: a.date }, file: null })) : el;
+      })
         : [ovLine("bridge-ov-noarch", "NOTHING ARCHIVED YET")]);
       const sum = doneSummary(list);
       const card = sum ? { col: "done", el: ovCard(`bridge-ov-card-${i}`, ROLE.done, [[sum, ROLE.text, true]]) } : null;
@@ -957,9 +1223,6 @@ function overviewView(w, now) {
         label: `DONE · ${list.length ? list.map((a) => a.name).join(" · ") : "NONE"}`, body, card }));
     }
   });
-  const caps = (ov.inventory?.capabilities ?? []).map((c) => String(c?.path ?? "").replace(/\/+$/, "").split("/").pop()).filter(Boolean);
-  els.push(elbowCell(div().id("bridge-ov-caps").flex_1().min_w(0).bg(ROLE.frame).px(12).pt(6).pb(2).text_size(TEXT_MIN).font_weight(700)
-    .text_color(ROLE.ink).truncate().child(`CAPABILITIES: ${caps.length ? caps.map(up).join(" · ") : "NONE YET"}`)));
 
   const warn = [...(ov.warnings ?? []).filter(Boolean).map(String)];
   const arm = v_flex().id("bridge-title").w(LEFT).h_full().flex_none().bg(ROLE.frame).rounded_tl(OUTER)

@@ -4,6 +4,7 @@
 // carry a `kind`.
 
 import { ROLE, WORD } from "./palette.js";
+import { visionSpecs } from "./nav.js";
 
 const up = (s) => String(s ?? "").toUpperCase();
 const arr = (x) => (Array.isArray(x) ? x : []);
@@ -14,7 +15,8 @@ const trim = (p) => String(p ?? "").replace(/\\/g, "/").replace(/\/+$/, "");
 const LEGACY_STATE = { active: "in progress", merged: "done" };
 
 // The elbow's rows, top down: Vision, one per active change (legacy plans of a repo without openspec/ likewise),
-// Register (the lead's needs_you and the REGISTER; a coordinator's items sit on its change's row), Done.
+// Register (the lead's needs_you and the REGISTER; a coordinator's items sit on its change's row), Capabilities
+// (when the repo has capability specs; `missing`: those the vision does not link), Done.
 export function overviewRows(ov) {
   const inv = ov?.inventory ?? {};
   const rows = [{ kind: "vision", key: "vision", context: ov?.context ?? null }];
@@ -31,6 +33,9 @@ export function overviewRows(ov) {
   const names = new Set(rows.filter((r) => r.kind === "change").map((r) => r.change.name));
   const items = arr(ov?.open_items).filter((i) => i && (i.source !== "coordinator" || !i.id || !names.has(i.id)));
   rows.push({ kind: "register", key: "register", items });
+  // the capability specs, and those the vision does not link (nav.js)
+  const caps = arr(inv.capabilities).filter((c) => c?.path);
+  if (caps.length) rows.push({ kind: "capabilities", key: "capabilities", list: caps, missing: visionSpecs(ov).missing });
   rows.push({ kind: "done", key: "done", archived: [...arr(inv.archived), ...doneLegacy] });
   return rows;
 }
