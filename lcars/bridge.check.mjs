@@ -9,6 +9,8 @@ import { overviewRows, coordCard, changeColor, changeStatus, changeLive, planCar
   briefingLine, itemLabel, registerSummary, isMainCheckout, defaultMode, changeSpace, repoName, docHeadings, tocText, newestFirst,
   doneSummary, defaultOpen, tocLine, barColors, firstMode, commitsLine, specList } from "./overview.js";
 import { boardCoords, asker, headLine } from "./board.js";
+import { joinPath, dirname, normPath, placeFor, sameCtx, contextFiles, firstFile, placeFile, changedBy, visionSpecs, crumbs,
+  switchMode, linkTarget, changeCaps } from "./nav.js";
 import { terminalState, parseAddress, cardBottom, ruleColor } from "./addr.js";
 import { repoPathFor, spaceTerminals, repoNotice, crewLabel, crewLines, crewEntry, shortTokens, strikerSelf } from "./space.js";
 import { ROLE, TEXT_MIN, TEXT_BODY, TOUCH } from "./palette.js";
@@ -670,6 +672,110 @@ assert.deepEqual(kinds(diffBlocks(undefined, "x", undefined)), ["same:x"]);
   assert.equal(stardate(new Date(2026, 10, 24, 15, 30, 42).getTime()), "20261124.153042");
   assert.equal(stardate(new Date(2026, 0, 2, 3, 4, 5).getTime()), "20260102.030405");
   assert.equal(stardate(new Date(2026, 11, 31, 23, 59, 59).getTime()), "20261231.235959");
+}
+
+// --- the Bridge's navigation model (nav.js) ---
+{
+  // paths
+  assert.equal(joinPath("/srv/alpha/openspec/changes/x", "../y/design.md"), "/srv/alpha/openspec/changes/y/design.md");
+  assert.equal(joinPath("/srv/alpha", "./a/./b.md"), "/srv/alpha/a/b.md");
+  assert.equal(joinPath("C:\\r\\docs", "..\\a.md"), "C:\\r\\a.md");
+  assert.equal(joinPath("C:\\r\\docs", "/abs.md"), "/abs.md");
+  assert.equal(joinPath("openspec/changes/c", "../../specs/room/spec.md"), "openspec/specs/room/spec.md");
+  assert.equal(joinPath("", "docs/x.md"), "docs/x.md");
+  assert.equal(dirname("/srv/alpha/a/b.md"), "/srv/alpha/a");
+  assert.equal(dirname("C:\\r\\docs\\a.md"), "C:\\r\\docs");
+  assert.equal(dirname("README.md"), "");
+  assert.equal(normPath(".\\openspec\\specs\\room\\spec.md#purpose"), "openspec/specs/room/spec.md");
+
+  // placeFor
+  const ch = (name, archived) => (archived ? { kind: "change", name, archived } : { kind: "change", name });
+  assert.deepEqual(placeFor("openspec/changes/c/plan.md"), { mode: "plan", ctx: ch("c"), file: null });
+  assert.deepEqual(placeFor("openspec/changes/c/tasks.md"), { mode: "plan", ctx: ch("c"), file: null });
+  assert.deepEqual(placeFor("openspec/changes/c/design.md"), { mode: "spec", ctx: ch("c"), file: "openspec/changes/c/design.md" });
+  assert.deepEqual(placeFor("./openspec/changes/c/specs/room/spec.md"),
+    { mode: "spec", ctx: ch("c"), file: "openspec/changes/c/specs/room/spec.md" });
+  assert.deepEqual(placeFor("openspec\\specs\\bridge\\nav\\spec.md"), { mode: "spec", ctx: { kind: "capability", path: "bridge/nav" }, file: null });
+  assert.deepEqual(placeFor("README.md", "README.md"), { mode: "spec", ctx: { kind: "vision" }, file: null });
+  assert.deepEqual(placeFor("docs/VISION.md", "docs/VISION.md"), { mode: "spec", ctx: { kind: "vision" }, file: null });
+  assert.deepEqual(placeFor("docs/x.md", "README.md"), { mode: "spec", ctx: { kind: "file", file: "docs/x.md" }, file: "docs/x.md" });
+  assert.deepEqual(placeFor("openspec/changes/archive/2026-11-20-b/design.md"),
+    { mode: "spec", ctx: ch("b", "2026-11-20"), file: "openspec/changes/archive/2026-11-20-b/design.md" });
+  assert.deepEqual(placeFor("openspec/changes/archive/2026-11-20-b/plan.md"), { mode: "plan", ctx: ch("b", "2026-11-20"), file: null });
+  assert.equal(placeFor(null), null);
+  assert.equal(placeFor(""), null);
+  assert.equal(placeFor("https://e.com/x.md"), null);
+  assert.ok(sameCtx(ch("c"), ch("c")) && !sameCtx(ch("c"), ch("c", "2026-11-20")) && sameCtx(null, null) && !sameCtx(null, ch("c")));
+
+  // an /overview answer
+  const ov = {
+    context: { file: "README.md", title: "R", links: [{ title: "Room", path: "room" }, { title: "Gone", path: "gone" }] },
+    inventory: {
+      capabilities: [{ path: "room" }, { path: "heating" }, { path: "bridge/nav" }],
+      changes: [{ name: "sat", capabilities: ["heating", "room"] }, { name: "host", capabilities: [] }],
+      archived: [{ name: "old", date: "2026-10-01", capabilities: ["room"] }, { name: "new", date: "2026-11-20", capabilities: ["room"] }],
+    },
+  };
+
+  // contextFiles, firstFile
+  assert.deepEqual(contextFiles({ kind: "vision" }, ov), [{ label: "VISION", file: "README.md" }]);
+  assert.deepEqual(contextFiles({ kind: "vision" }, {}), []);
+  assert.deepEqual(contextFiles({ kind: "capability", path: "bridge/nav" }, ov), [{ label: "BRIDGE/NAV", file: "openspec/specs/bridge/nav/spec.md" }]);
+  assert.deepEqual(contextFiles(ch("sat"), ov), [
+    { label: "PROPOSAL", file: "openspec/changes/sat/proposal.md" },
+    { label: "DESIGN", file: "openspec/changes/sat/design.md" },
+    { label: "DELTA · HEATING", file: "openspec/changes/sat/specs/heating/spec.md", cap: "heating" },
+    { label: "DELTA · ROOM", file: "openspec/changes/sat/specs/room/spec.md", cap: "room" },
+  ]);
+  // /repo's plan: no design, its own capabilities
+  assert.deepEqual(contextFiles(ch("sat"), ov, { spec: "", capabilities: ["x"] }).map((f) => f.label), ["PROPOSAL", "DELTA · X"]);
+  assert.deepEqual(contextFiles(ch("new", "2026-11-20"), ov).map((f) => f.file), [
+    "openspec/changes/archive/2026-11-20-new/proposal.md", "openspec/changes/archive/2026-11-20-new/design.md",
+    "openspec/changes/archive/2026-11-20-new/specs/room/spec.md"]);
+  assert.deepEqual(changeCaps(ch("old", "2026-10-01"), ov), ["room"]);
+  assert.deepEqual(contextFiles({ kind: "file", file: "docs/x.md" }, ov), [{ label: "X.MD", file: "docs/x.md" }]);
+  assert.deepEqual(contextFiles(null, ov), []);
+  assert.equal(firstFile(ch("sat"), ov), "openspec/changes/sat/design.md");
+  assert.equal(firstFile(ch("sat"), ov, { spec: "" }), "openspec/changes/sat/proposal.md");
+  assert.equal(firstFile({ kind: "vision" }, ov), "README.md");
+  assert.equal(placeFile({ mode: "spec", ctx: ch("sat"), file: "openspec/changes/sat/proposal.md" }, ov), "openspec/changes/sat/proposal.md");
+  assert.equal(placeFile({ mode: "spec", ctx: { kind: "capability", path: "room" }, file: null }, ov), "openspec/specs/room/spec.md");
+
+  // CHANGED BY, NOT IN VISION
+  assert.deepEqual(changedBy("room", ov), { open: ["sat"], archived: [{ name: "new", date: "2026-11-20" }, { name: "old", date: "2026-10-01" }] });
+  assert.deepEqual(changedBy("bridge/nav", ov), { open: [], archived: [] });
+  assert.deepEqual(visionSpecs(ov), { linked: [{ title: "Room", path: "room" }], missing: ["heating", "bridge/nav"] });
+  assert.deepEqual(visionSpecs({}), { linked: [], missing: [] });
+
+  // crumbs
+  const OV = { mode: "overview", ctx: null, file: null };
+  assert.deepEqual(crumbs(OV, "alpha"), [{ text: "ALPHA", to: OV }]);
+  assert.deepEqual(crumbs({ mode: "spec", ctx: ch("sat"), file: null }, "alpha", "Design"),
+    [{ text: "ALPHA", to: OV }, { text: "SAT", to: { mode: "spec", ctx: ch("sat"), file: null } }, { text: "DESIGN", to: null }]);
+  assert.deepEqual(crumbs({ mode: "plan", ctx: ch("sat"), file: null }, "alpha").map((c) => c.text), ["ALPHA", "SAT", "PLAN"]);
+  assert.deepEqual(crumbs({ mode: "plan", ctx: null, file: null }, "alpha"), [{ text: "ALPHA", to: OV }, { text: "PICK A CHANGE", to: null }]);
+  assert.deepEqual(crumbs({ mode: "spec", ctx: { kind: "capability", path: "room" }, file: null }, "alpha"),
+    [{ text: "ALPHA", to: OV }, { text: "ROOM", to: null }]);
+  assert.deepEqual(crumbs({ mode: "spec", ctx: ch("b", "2026-11-20"), file: null }, "o", "proposal")[1].text, "B · 2026-11-20");
+
+  // switchMode
+  assert.deepEqual(switchMode({ mode: "spec", ctx: ch("sat"), file: "x" }, "plan"), { mode: "plan", ctx: ch("sat"), file: null });
+  assert.deepEqual(switchMode({ mode: "plan", ctx: ch("sat"), file: null }, "spec"), { mode: "spec", ctx: ch("sat"), file: null });
+  assert.deepEqual(switchMode({ mode: "spec", ctx: { kind: "capability", path: "room" }, file: null }, "plan"), { mode: "plan", ctx: null, file: null });
+  assert.deepEqual(switchMode({ mode: "plan", ctx: null, file: null }, "spec"), { mode: "spec", ctx: { kind: "vision" }, file: null });
+  assert.deepEqual(switchMode({ mode: "spec", ctx: { kind: "vision" }, file: null }, "overview"), OV);
+  assert.deepEqual(switchMode(null, "spec"), { mode: "spec", ctx: { kind: "vision" }, file: null });
+
+  // linkTarget
+  assert.deepEqual(linkTarget("openspec/changes/sat/design.md", "../../specs/room/spec.md#purpose"),
+    { mode: "spec", ctx: { kind: "capability", path: "room" }, file: null });
+  assert.deepEqual(linkTarget("openspec/changes/sat/design.md", "plan.md"), { mode: "plan", ctx: ch("sat"), file: null });
+  assert.deepEqual(linkTarget("README.md", "./openspec/specs/room/spec.md"), { mode: "spec", ctx: { kind: "capability", path: "room" }, file: null });
+  assert.deepEqual(linkTarget("docs/VISION.md", "../README.md", "README.md"), { mode: "spec", ctx: { kind: "vision" }, file: null });
+  assert.deepEqual(linkTarget("README.md", "https://example.com"), { outside: "https://example.com" });
+  assert.deepEqual(linkTarget("README.md", "mailto:x@y"), { outside: "mailto:x@y" });
+  assert.equal(linkTarget("README.md", "#purpose"), null);
+  assert.equal(linkTarget("README.md", ""), null);
 }
 
 console.log("ok");

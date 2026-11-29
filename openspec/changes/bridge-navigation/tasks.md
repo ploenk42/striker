@@ -2,7 +2,7 @@
 
 - [x] 1 striker serve: capabilities per change (open and archived) in /overview
 - [x] 2 striker serve: vision links in context.links (after 1)
-- [ ] 3 nav.js: place model, placeFor, crumbs, context files, CHANGED BY, NOT IN VISION, link targets (after 1)
+- [x] 3 nav.js: place model, placeFor, crumbs, context files, CHANGED BY, NOT IN VISION, link targets (after 1)
 - [ ] 4 Bridge SPEC: vision, capability and change contexts from the place (after 2, 3)
 - [ ] 5 Bridge: breadcrumbs, counterpart pill, mode switch keeps the change, PLAN shows tasks with plan.md, PLAN on main lists changes
 - [ ] 6 OVERVIEW: vision row to SPEC vision, SPEC ▸ on change rows, CAPABILITIES row

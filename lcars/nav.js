@@ -1,0 +1,188 @@
+// The Bridge's navigation model, pure (no gpui imports, so node can check it: bridge.check.mjs). bridge.js draws.
+// A place is where the Bridge stands in a repo: { mode, ctx, file }.
+//   mode: "overview" | "spec" | "plan"
+//   ctx:  null | { kind: "vision" } | { kind: "capability", path } | { kind: "change", name, archived? }
+//         | { kind: "file", file }      (archived: the archive date YYYY-MM-DD of an archived change)
+//   file: the repo-relative file SPEC shows, null: the context's first file
+// SPEC shows a context (the vision, a capability, a change's proposal, design and deltas); PLAN a change's tasks
+// with its plan.md. No document has two places. In: Striker's /overview answer (`ov`) and /repo's plan of a change.
+
+const arr = (x) => (Array.isArray(x) ? x : []);
+const up = (s) => String(s ?? "").toUpperCase();
+
+// --- paths ---
+
+const isAbsolute = (p) => p.startsWith("/") || /^[A-Za-z]:[\\/]/.test(p);
+// a base path's separator: backslash only for a Windows path without forward slashes
+const sepOf = (base) => (base.includes("\\") && !base.includes("/") ? "\\" : "/");
+
+// rel joined to base with base's separator; "." and ".." segments resolved; an absolute rel is returned as is
+export function joinPath(base, rel) {
+  if (isAbsolute(rel)) return rel;
+  const sep = sepOf(base);
+  const drive = /^[A-Za-z]:/.exec(base)?.[0] ?? "";
+  const lead = base.slice(drive.length).match(/^[\\/]/) ? sep : "";
+  const parts = base.slice(drive.length).split(/[\\/]+/).filter(Boolean);
+  for (const s of rel.split(/[\\/]+/)) {
+    if (!s || s === ".") continue;
+    if (s === "..") parts.pop();
+    else parts.push(s);
+  }
+  return drive + lead + parts.join(sep);
+}
+
+// the folder of a path, with its own separator; a bare file name has the folder "" (the repo's top)
+export function dirname(p) {
+  const i = Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\"));
+  return i > 0 ? p.slice(0, i) : i === 0 ? p.slice(0, 1) : "";
+}
+
+const hasScheme = (s) => /^[A-Za-z][A-Za-z0-9+.-]*:/.test(s) && !/^[A-Za-z]:[\\/]/.test(s);
+
+// a repo-relative path as the Bridge compares it: forward slashes, no "./", no "#…" or "?…"
+export function normPath(p) {
+  return String(p ?? "").trim().replace(/[#?].*$/, "").replace(/\\/g, "/").replace(/^(\.\/)+/, "").replace(/\/+/g, "/");
+}
+
+const baseName = (p) => String(p ?? "").split("/").pop();
+
+// --- places ---
+
+// The place for a repo-relative path. null: no path, or a URL.
+//   openspec/changes/<c>/plan.md | tasks.md          → PLAN of change c
+//   openspec/changes/<c>/<other>                     → SPEC of change c, that file
+//   openspec/changes/archive/<date>-<c>/…            → the same for the archived change
+//   openspec/specs/<p>/spec.md                       → SPEC of capability p
+//   the vision file                                  → SPEC of the vision
+//   anything else                                    → SPEC of that file
+export function placeFor(path, visionFile = null) {
+  if (path == null || typeof path !== "string" || !path.trim() || hasScheme(path.trim())) return null;
+  const p = normPath(path);
+  if (!p) return null;
+  if (visionFile && p === normPath(visionFile)) return { mode: "spec", ctx: { kind: "vision" }, file: null };
+  let m = /^openspec\/changes\/archive\/(\d{4}-\d{2}-\d{2})-([^/]+)\/(.+)$/.exec(p);
+  if (m) {
+    const ctx = { kind: "change", name: m[2], archived: m[1] };
+    if (m[3] === "plan.md" || m[3] === "tasks.md") return { mode: "plan", ctx, file: null };
+    return { mode: "spec", ctx, file: p };
+  }
+  m = /^openspec\/changes\/([^/]+)\/(.+)$/.exec(p);
+  if (m && m[1] !== "archive") {
+    const ctx = { kind: "change", name: m[1] };
+    if (m[2] === "plan.md" || m[2] === "tasks.md") return { mode: "plan", ctx, file: null };
+    return { mode: "spec", ctx, file: p };
+  }
+  m = /^openspec\/specs\/(.+)\/spec\.md$/.exec(p);
+  if (m) return { mode: "spec", ctx: { kind: "capability", path: m[1] }, file: null };
+  return { mode: "spec", ctx: { kind: "file", file: p }, file: p };
+}
+
+export function sameCtx(a, b) {
+  if (!a || !b || a.kind !== b.kind) return !a && !b;
+  return (a.name ?? null) === (b.name ?? null) && (a.path ?? null) === (b.path ?? null)
+    && (a.archived ?? null) === (b.archived ?? null) && (a.file ?? null) === (b.file ?? null);
+}
+
+// a change's folder
+export const changeDir = (ctx) => ctx.archived ? `openspec/changes/archive/${ctx.archived}-${ctx.name}` : `openspec/changes/${ctx.name}`;
+
+// the capability paths a change's deltas touch: /repo's plan, else /overview's inventory
+export function changeCaps(ctx, ov, plan = null) {
+  if (Array.isArray(plan?.capabilities)) return plan.capabilities.filter(Boolean);
+  const inv = ov?.inventory ?? {};
+  const list = ctx?.archived ? arr(inv.archived).filter((a) => a?.date === ctx.archived) : arr(inv.changes);
+  return arr(list.find((c) => c?.name === ctx?.name)?.capabilities).filter(Boolean);
+}
+
+// The files SPEC lists for a context: [{ label, file, cap? }]. A change: PROPOSAL, DESIGN (unless /repo's plan
+// says it has none), one DELTA per capability its deltas touch. plan.md is not here: it lives in PLAN.
+export function contextFiles(ctx, ov, plan = null) {
+  if (!ctx) return [];
+  if (ctx.kind === "vision") return ov?.context?.file ? [{ label: "VISION", file: ov.context.file }] : [];
+  if (ctx.kind === "capability") return [{ label: up(ctx.path), file: `openspec/specs/${ctx.path}/spec.md` }];
+  if (ctx.kind === "change") {
+    const dir = changeDir(ctx);
+    const out = [{ label: "PROPOSAL", file: `${dir}/proposal.md` }];
+    if (!plan || plan.spec) out.push({ label: "DESIGN", file: plan?.spec ? normPath(plan.spec) : `${dir}/design.md` });
+    for (const c of changeCaps(ctx, ov, plan)) out.push({ label: `DELTA · ${up(c)}`, file: `${dir}/specs/${c}/spec.md`, cap: c });
+    return out;
+  }
+  if (ctx.kind === "file") return [{ label: up(baseName(ctx.file)), file: ctx.file }];
+  return [];
+}
+
+// The file SPEC opens for a context when none is picked: a change's DESIGN (else PROPOSAL), else the only file.
+export function firstFile(ctx, ov, plan = null) {
+  const files = contextFiles(ctx, ov, plan);
+  if (ctx?.kind === "change") return (files.find((f) => f.label === "DESIGN") ?? files[0])?.file ?? null;
+  return files[0]?.file ?? null;
+}
+
+// The file a place shows in SPEC: the picked one, else the context's first.
+export const placeFile = (place, ov, plan = null) => place?.file ?? firstFile(place?.ctx, ov, plan);
+
+// The changes whose deltas touch a capability: open ones by name, archived ones newest first.
+export function changedBy(cap, ov) {
+  const inv = ov?.inventory ?? {};
+  const touches = (c) => arr(c?.capabilities).includes(cap);
+  const open = arr(inv.changes).filter((c) => c?.name && touches(c)).map((c) => c.name);
+  const archived = arr(inv.archived).filter((c) => c?.name && touches(c)).map((c) => ({ name: c.name, date: c.date ?? "" }))
+    .sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  return { open, archived };
+}
+
+// The vision's links to capability specs that exist (linked), and the capabilities it does not link (missing).
+export function visionSpecs(ov) {
+  const caps = arr(ov?.inventory?.capabilities).map((c) => c?.path).filter(Boolean);
+  const have = new Set(caps);
+  const linked = arr(ov?.context?.links).filter((l) => l?.path && have.has(l.path)).map((l) => ({ title: l.title || l.path, path: l.path }));
+  const seen = new Set(linked.map((l) => l.path));
+  return { linked, missing: caps.filter((p) => !seen.has(p)) };
+}
+
+const ctxLabel = (ctx) => {
+  switch (ctx?.kind) {
+    case "vision": return "VISION";
+    case "capability": return up(ctx.path);
+    case "change": return up(ctx.name) + (ctx.archived ? ` · ${ctx.archived}` : "");
+    case "file": return up(baseName(ctx.file));
+    default: return "";
+  }
+};
+
+// The breadcrumbs: [{ text, to }] with `to` a place (null: not pressable). REPO leads to OVERVIEW, the context to
+// SPEC of that context; then the open file's label (a change's) or PLAN. PLAN without a change: PICK A CHANGE.
+export function crumbs(place, repo, fileLabel = null) {
+  const out = [{ text: up(repo || "REPO"), to: { mode: "overview", ctx: null, file: null } }];
+  if (!place || place.mode === "overview") return out;
+  if (!place.ctx) { out.push({ text: "PICK A CHANGE", to: null }); return out; }
+  const home = { mode: "spec", ctx: place.ctx, file: null };
+  const atHome = place.mode === "spec" && !place.file;
+  const hasFiles = place.ctx.kind === "change";
+  out.push({ text: ctxLabel(place.ctx), to: atHome && !hasFiles ? null : home });
+  if (place.mode === "plan") out.push({ text: "PLAN", to: null });
+  else if (hasFiles && fileLabel) out.push({ text: up(fileLabel), to: null });
+  return out;
+}
+
+// Another mode from a place: a change stays between SPEC and PLAN (an archived one too); SPEC of anything else keeps
+// its context; PLAN of a non-change has no change (PICK A CHANGE); OVERVIEW has no context.
+export function switchMode(place, mode) {
+  if (mode === "overview") return { mode, ctx: null, file: null };
+  const ctx = place?.ctx ?? null;
+  if (ctx?.kind === "change") return { mode, ctx, file: null };
+  if (mode === "spec") return { mode, ctx: ctx ?? { kind: "vision" }, file: place?.mode === "spec" ? place.file ?? null : null };
+  return { mode, ctx: null, file: null };
+}
+
+// Where a link inside a shown file goes: a place in this repo (relative to the file's folder), or { outside } for a
+// URL or mail link. null: an anchor-only or empty link.
+export function linkTarget(currentFile, href, visionFile = null) {
+  const h = String(href ?? "").trim();
+  if (!h || h.startsWith("#")) return null;
+  if (hasScheme(h)) return { outside: h };
+  const rel = h.replace(/[#?].*$/, "");
+  if (!rel) return null;
+  const target = rel.startsWith("/") ? rel.slice(1) : joinPath(dirname(normPath(currentFile ?? "")), rel);
+  return placeFor(target, visionFile);
+}
