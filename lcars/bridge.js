@@ -12,7 +12,7 @@
 // Answers are kept in shared state, keyed by the space's place, and written only when they changed.
 import { div, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
-import { agents, exec, layout, panes, run, settings, setShared, shared, spaces, terminals, window } from "herdr";
+import { agents, exec, layout, panes, run, settings, setShared, shared, spaces, terminals, window as hostWindow } from "herdr";
 import { ROLE, TEXT_MIN, TEXT_BODY, TOUCH } from "./palette.js";
 import { VIEW_KEY, FLEET_KEY } from "./striker.js";
 import { diffBlocks } from "./blocks.js";
@@ -339,7 +339,7 @@ export function openPlace(spaceId, place) {
 // a link that leaves the repo: the system's opener (errors ignored)
 const OPENER = { macos: ["open"], windows: ["cmd", "/c", "start", ""], linux: ["xdg-open"] };
 function openOutside(url) {
-  const [cmd, ...args] = OPENER[window()?.platform] ?? OPENER.linux;
+  const [cmd, ...args] = OPENER[hostWindow()?.platform] ?? OPENER.linux;
   exec(cmd, [...args, url]).catch(() => {});
 }
 
