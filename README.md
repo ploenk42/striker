@@ -40,6 +40,13 @@ Besides the repos in `striker/fleet.json`, it discovers local leads (hc label `s
 
 Specs and work live in `openspec/`: living capability specs in `openspec/specs/`, each piece of work as a change in `openspec/changes/<name>/` (`proposal.md`, `design.md`, `tasks.md`, `plan.md`), finished changes in `openspec/changes/archive/<date>-<name>/`. The superpowers skills write into it; the workflow is in `AGENTS.md`.
 
+The capabilities, each with its living spec:
+
+- [Bridge: repo overview](openspec/specs/bridge/repo-overview/spec.md): OVERVIEW, one level above a change's plan.
+- [Bridge: space mapping](openspec/specs/bridge/space-mapping/spec.md): which repo and worktree a space shows.
+- [Bridge: navigation](openspec/specs/bridge/navigation/spec.md): one way from the vision to the specs, the changes and their plans.
+- [Striker: overview endpoint](openspec/specs/striker/overview-endpoint/spec.md): what `striker serve` answers for OVERVIEW.
+
 ## Bridge
 
 One LCARS view per worktree (`lcars/bridge.js`, data from `striker serve`), with three modes: **PLAN** (the change's
