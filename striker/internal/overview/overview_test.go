@@ -128,7 +128,7 @@ func TestContextVisionFirst(t *testing.T) {
 		return nil, errors.New("missing")
 	}
 	got := FindContext(read)
-	if want := (&Context{File: "docs/VISION.md", Title: "Beta vision", Lead: "A robot that learns by itself."}); !reflect.DeepEqual(got, want) {
+	if want := (&Context{File: "docs/VISION.md", Title: "Beta vision", Lead: "A robot that learns by itself.", Links: []Link{}}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("vision: %+v", got)
 	}
 	delete(files, "docs/VISION.md")
@@ -169,6 +169,25 @@ func contains(ss []string, s string) bool {
 		}
 	}
 	return false
+}
+
+func TestContextLinks(t *testing.T) {
+	readme := "# R\n\nIntro.\n\n- [Room](./openspec/specs/room/spec.md#purpose)\n- [Nav](openspec/specs/bridge/nav/spec.md)\n" +
+		"- [Room 2](openspec/specs/room/spec.md)\n- [x](https://e.com/openspec/specs/y/spec.md)\n- [d](docs/x.md)\n" +
+		"```\n[code](openspec/specs/code/spec.md)\n```\n"
+	c := ContextFrom([]byte(readme), "README.md")
+	want := []Link{{Title: "Room", Path: "room"}, {Title: "Nav", Path: "bridge/nav"}}
+	if !reflect.DeepEqual(c.Links, want) {
+		t.Errorf("links = %+v", c.Links)
+	}
+	c = ContextFrom([]byte("# V\n\nSee [Room](../openspec/specs/room/spec.md).\n"), "docs/VISION.md")
+	if !reflect.DeepEqual(c.Links, []Link{{Title: "Room", Path: "room"}}) {
+		t.Errorf("subfolder links = %+v", c.Links)
+	}
+	o := Build(repoview.View{}, Parts{Has: true, Context: &Context{File: "README.md"}}, status.Repo{})
+	if b, _ := json.Marshal(o.Context); !strings.Contains(string(b), `"links":[]`) {
+		t.Errorf("context json %s", b)
+	}
 }
 
 func TestOverviewLegacyRepo(t *testing.T) {

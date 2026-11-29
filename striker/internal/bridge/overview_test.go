@@ -221,7 +221,7 @@ func TestOverviewRealSource(t *testing.T) {
 	Handler(src).ServeHTTP(rec, httptest.NewRequest("GET", "/overview?machine=&path=/r", nil))
 	body := rec.Body.String()
 	for _, want := range []string{
-		`"context":{"file":"README.md","title":"r","lead":"The r repo."}`,
+		`"context":{"file":"README.md","title":"r","lead":"The r repo.","links":[]}`,
 		`"capabilities":[{"path":"bridge","requirements":2}]`,
 		`"name":"c","state":"in progress","done":2,"total":4`,
 		`{"source":"register","id":"OI-1","title":"First","anchor":"oi-1-first"}`,

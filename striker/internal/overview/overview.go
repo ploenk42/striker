@@ -51,11 +51,64 @@ type Briefing struct {
 	Commits  []gitrepo.Commit `json:"commits"`
 }
 
-// Context is the title and first paragraph of the repo's context file.
+// Context is the title and first paragraph of the repo's context file and
+// its links to capability specs.
 type Context struct {
 	File  string `json:"file"`
 	Title string `json:"title"`
 	Lead  string `json:"lead"`
+	Links []Link `json:"links"`
+}
+
+// Link is a link of the vision to a capability spec; Path is the capability
+// path (openspec/specs/<path>/spec.md).
+type Link struct {
+	Title string `json:"title"`
+	Path  string `json:"path"`
+}
+
+var (
+	mdLinkRe  = regexp.MustCompile(`\[([^\]]+)\]\(([^)\s]+)\)`)
+	schemeRe  = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:`)
+	capSpecRe = regexp.MustCompile(`^openspec/specs/(.+)/spec\.md$`)
+)
+
+// visionLinks returns the relative Markdown links of text (outside code
+// fences) that point at a capability spec, once per capability, in order.
+func visionLinks(text []byte, file string) []Link {
+	out := []Link{}
+	seen := map[string]bool{}
+	fence := false
+	for _, l := range mdLines(text) {
+		t := strings.TrimSpace(l)
+		if strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~") {
+			fence = !fence
+			continue
+		}
+		if fence {
+			continue
+		}
+		for _, m := range mdLinkRe.FindAllStringSubmatch(l, -1) {
+			href := m[2]
+			if schemeRe.MatchString(href) {
+				continue
+			}
+			if i := strings.IndexAny(href, "#?"); i >= 0 {
+				href = href[:i]
+			}
+			if href == "" {
+				continue
+			}
+			p := path.Clean(path.Join(path.Dir(file), href))
+			cm := capSpecRe.FindStringSubmatch(p)
+			if cm == nil || seen[cm[1]] {
+				continue
+			}
+			seen[cm[1]] = true
+			out = append(out, Link{Title: plain(m[1]), Path: cm[1]})
+		}
+	}
+	return out
 }
 
 type Inventory struct {
@@ -197,6 +250,10 @@ func Build(v repoview.View, p Parts, live status.Repo) Overview {
 	}
 	if p.Context == nil {
 		o.Warnings = append(o.Warnings, "NO VISION FILE")
+	} else if p.Context.Links == nil {
+		c := *p.Context
+		c.Links = []Link{}
+		o.Context = &c
 	}
 
 	// Briefing.
@@ -313,7 +370,7 @@ func mdLines(text []byte) []string {
 // and the first paragraph of prose as lead. Front matter, headings, code,
 // images, HTML and blockquote-free decoration lines are skipped.
 func ContextFrom(text []byte, file string) *Context {
-	c := &Context{File: file}
+	c := &Context{File: file, Links: visionLinks(text, file)}
 	ls := mdLines(text)
 	i := 0
 	if len(ls) > 0 && strings.TrimSpace(ls[0]) == "---" { // front matter
