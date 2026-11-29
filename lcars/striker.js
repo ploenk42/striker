@@ -11,6 +11,8 @@ import { stardate } from "./stardate.js";
 import { C, ROLE, STATUS, WORD, TEXT_MIN, TEXT_BODY, TOUCH } from "./palette.js";
 import { KIND, boardCoords, asker, headLine } from "./board.js";
 import { crewEntry, strikerSelf } from "./space.js";
+import { placeFor } from "./nav.js";
+import { openPlace } from "./bridge.js";
 
 export const FLEET_KEY = "striker.fleet";
 export const VIEW_KEY = "striker.view"; // "board" while the board is shown, else terminals
@@ -148,6 +150,21 @@ const talkToStriker = () => {
 };
 const focusLead = (address) => { showBoard(false); run("agent.focus", { terminal: address }); };
 
+// A needs_you entry: with `spec` (a repo-relative path to the document to accept) the asker's space with its Bridge
+// at that document's place (nav.js); without one, or with no space for the asker, the asker's terminal.
+function openNeed(address, n) {
+  const place = typeof n?.spec === "string" ? placeFor(n.spec) : null;
+  if (place && address) {
+    const want = parseAddress(address);
+    const a = agents().find((x) => { const p = parseAddress(x.address, x.machine); return p.id === want.id && p.machine === want.machine; });
+    if (a?.space) {
+      showBoard(false);
+      if (openPlace(a.space, place)) return;
+    }
+  }
+  focusLead(address);
+}
+
 // --- drawing ------------------------------------------------------------------------------------
 
 function ago(iso, now) {
@@ -215,7 +232,7 @@ function column(v, now) {
     // what waits on the person comes first
     .when(needs.length > 0, (e) => e.child(v_flex().w_full().gap(GAP).children(needs.map((n, i) =>
       h_flex().id(`${id}-need-${i}`).w_full().gap(8).items_start()
-        .when(!!lead?.address, (e) => press(e, () => focusLead(lead.address)))
+        .when(!!lead?.address, (e) => press(e, () => openNeed(lead.address, n)))
         .child(div().flex_none().w(86).h(24).bg(ROLE.alert).flex().items_center().justify_center()
           .text_size(TEXT_MIN).font_weight(700).text_color(ROLE.ink).child(KIND[n.kind] ?? up(n.kind ?? "FRAGE")))
         .child(div().flex_1().min_w(0).text_size(TEXT_BODY).text_color(ROLE.text).child(String(n.text)))))))
@@ -254,7 +271,7 @@ function column(v, now) {
             .filter(Boolean).join(" · ")))))
       .when(!!c.address, (e) => press(e, () => focusLead(c.address))))
     .children(c.needs.map((n, i) => h_flex().id(`${id}-coord-${k}-need-${i}`).w_full().gap(8).items_start().pl(20)
-      .when(!!c.address, (e) => press(e, () => focusLead(c.address)))
+      .when(!!c.address, (e) => press(e, () => openNeed(c.address, n)))
       .child(div().flex_none().w(86).h(24).bg(ROLE.alert).flex().items_center().justify_center()
         .text_size(TEXT_MIN).font_weight(700).text_color(ROLE.ink).child(KIND[n.kind] ?? up(n.kind ?? "FRAGE")))
       .child(div().flex_1().min_w(0).text_size(TEXT_BODY).text_color(ROLE.text).child(String(n.text))))));
