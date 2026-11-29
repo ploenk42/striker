@@ -8,6 +8,6 @@
 - [x] 6 OVERVIEW: vision row to SPEC vision, SPEC ▸ on change rows, CAPABILITIES row
 - [x] 7 Links inside Markdown text navigate in the Bridge
 - [x] 8 Striker board: needs entry with spec opens the asker's space at its Bridge place
-- [ ] 9 Briefs and docs: spec field (required on abnahme), Bridge navigation pages
+- [x] 9 Briefs and docs: spec field (required on abnahme), Bridge navigation pages
 - [ ] 10 Drop change abnahme-spec-tab (folder on main, branch after its parts are here)
 - [ ] 11 Check by hand with screenshots; ask the leads to link their vision to their specs

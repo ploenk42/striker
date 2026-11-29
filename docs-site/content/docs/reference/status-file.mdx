@@ -35,7 +35,7 @@ Format from `briefs/lead.md` (JSON, UTF-8; a leading BOM is accepted):
   "task": "Add a greeting to the README",
   "progress": { "done": 1, "total": 3 },
   "needs_you": [
-    { "kind": "abnahme", "text": "Approve the greeting wording?" }
+    { "kind": "abnahme", "text": "Approve the greeting design?", "spec": "openspec/changes/add-greeting/design.md" }
   ],
   "note": "Coordinator for add-greeting is running.",
   "requests": [
@@ -52,6 +52,7 @@ Format from `briefs/lead.md` (JSON, UTF-8; a leading BOM is accepted):
 | `task` | what the agent works on, one sentence, or `null` |
 | `progress` | `{ "done": n, "total": m }`, or `null` when there are no countable steps |
 | `needs_you` | what the human has to decide; an empty list when nothing waits |
+| `needs_you[].spec` | the document to decide on, as a path relative to the repo; required on `abnahme`, optional otherwise, never a URL. A click on the entry on the board selects the agent's space and shows its Bridge at that document (a design in SPEC, a `plan.md` in PLAN) |
 | `note` | the latest state in one sentence |
 | `requests` | only for relayed leads (repos with a `user`); left out otherwise |
 
@@ -67,6 +68,7 @@ The coordinator uses the same format plus:
 | `change` | the OpenSpec change it coordinates |
 | `progress` | `{done, total}` counted from the change's `tasks.md` |
 | `needs_you[].task` | optional: the task id an entry is about (string `"2.3"` or number) |
+| `needs_you[].spec` | as for the lead, but relative to the coordinator's worktree |
 | `requests` | only for relayed coordinators; `dispatch` and `send` requests |
 
 ```json

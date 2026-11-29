@@ -1,0 +1,39 @@
+---
+title: Navigation
+description: One way through a repo's documents: from the vision to the capability specs, to the changes that touch them, to their plans, and back.
+---
+
+The Bridge is the one place that shows a repo's vision, its capability specs, its changes and their plans. Tabs stay
+for terminals and agents; a document never opens in a tab of its own.
+
+## Places
+
+Wherever you are, the Bridge stands at a **place**: a mode (OVERVIEW, SPEC or PLAN), a context (the vision, a
+capability, a change) and the open file.
+
+```
+OVERVIEW ──VISION SPEC ▸──▶ SPEC vision ──LINKED SPECS──▶ SPEC capability ──CHANGED BY──▶ SPEC change ──PLAN ▸──▶ PLAN change
+    │                                                         ▲                              │  ▲                  │
+    └──CAPABILITIES row───────────────────────────────────────┘          DELTA SPEC ▸ ────────┘  └──── SPEC ▸ ──────┘
+```
+
+- **From the vision to the specs:** the vision links its capability specs with relative Markdown links
+  (`[Room](openspec/specs/room/spec.md)`). SPEC of the vision lists them under LINKED SPECS, and every capability it
+  does not link under NOT IN VISION. OVERVIEW's CAPABILITIES row is outlined red while any capability is missing.
+- **From a spec to its changes:** SPEC of a capability lists under CHANGED BY each change whose spec deltas touch it,
+  open ones first.
+- **From a change to its plan and back:** the **PLAN ▸** and **SPEC ▸** pills in the arm switch between the
+  change's documents and its tasks. The pseudo-tabs do the same: SPEC and PLAN keep the change.
+- **Links in the text** move the Bridge as well.
+
+## Breadcrumbs
+
+SPEC and PLAN carry the place in the arm: `REPO › CONTEXT › FILE`, for example `ALPHA › ROOM-SENSORS ›
+DESIGN`. The repo leads back to OVERVIEW, the context to its first file.
+
+## From the board
+
+An entry under NEEDS YOU on the [Fleet Operations board](/docs/bridge/fleet-operations) that carries a `spec` (the
+path of the document to accept, see [status file](/docs/reference/status-file)) opens the asking agent's space with
+its Bridge at that document: a design in SPEC of its change, a `plan.md` in PLAN with the plan beside the tasks, a
+capability spec in SPEC of that capability. An entry without `spec` focuses the agent's terminal, as before.

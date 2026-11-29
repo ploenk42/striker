@@ -68,7 +68,9 @@ The body scrolls when a repo has more to say than the column is tall. It holds, 
 
 1. **What waits on you:** one line for each `needs_you` entry in the lead's status file, with a red tag for its
    kind (`ANTRAG`, `ABNAHME`, `FRAGE`, `RECHT`; any other kind in capitals, `FRAGE` when none is given) and the
-   text. A click goes to the lead, when there is one.
+   text. A click on an entry with `spec` (the document to accept) opens the lead's space with its Bridge at that
+   document ([Navigation](/docs/bridge/navigation)); any other entry goes to the lead, when there is one. A
+   coordinator's entries under its line work the same way.
 2. **PHASE:** a row of five cells, DESIGN, PLAN, BUILD, REVIEW, PUSH. The current phase is orange, the ones before
    it tan, the rest dark. It is hidden while the lead is idle or done.
 3. **TASK:** what the lead says it is on (`NO TASK` when it says nothing).
