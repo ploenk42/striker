@@ -14,8 +14,8 @@ import { crewEntry, strikerSelf } from "./space.js";
 import { placeFor } from "./nav.js";
 import { openPlace } from "./bridge.js";
 
-export const FLEET_KEY = "striker.fleet";
-export const VIEW_KEY = "striker.view"; // "board" while the board is shown, else terminals
+import { FLEET_KEY, VIEW_KEY } from "./keys.js";
+export { FLEET_KEY, VIEW_KEY };
 export const POLL = 20000;
 const STATUS_URL = "http://127.0.0.1:7522/status";
 

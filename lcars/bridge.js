@@ -14,7 +14,7 @@ import { div, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
 import { agents, exec, layout, panes, run, settings, setShared, shared, spaces, terminals, window as hostWindow } from "herdr";
 import { ROLE, TEXT_MIN, TEXT_BODY, TOUCH } from "./palette.js";
-import { VIEW_KEY, FLEET_KEY } from "./striker.js";
+import { VIEW_KEY, FLEET_KEY } from "./keys.js";
 import { diffBlocks } from "./blocks.js";
 import { treeLayout, DOTS, LABEL_H, LABEL_TEXT, NOW_H } from "./tree.js";
 import { terminalState, cardBottom, ruleColor } from "./addr.js";
