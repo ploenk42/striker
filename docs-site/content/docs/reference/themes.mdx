@@ -1,0 +1,85 @@
+---
+title: Themes
+description: Where the frame gets its colours, which theme a layout shows, and how to add another theme.
+---
+
+The frame, Striker's board and the Bridge draw every colour from a **theme**: one file in `lcars/themes/` that gives
+each role (frame, alert, working, done and so on) a colour. The LCARS theme, `lcars/themes/lcars.js`, is the default.
+Nothing outside that folder names a colour, so another theme changes the look of all of it at once.
+
+## Which theme is shown
+
+| Situation | Theme |
+| --- | --- |
+| The shown layout is named like a theme (`layouts/lcars.json` and the theme `lcars`) | that theme |
+| Any other layout, for example a clone `lcars-copy` | `lcars` |
+| You ran `herdr-app do lcars.theme:<name>` | `<name>`, until the app ends |
+
+`lcars.theme:<name>` is for trying a theme out: it recolours the frame at once, but the terminals and Herdr's own
+menus keep the colours of the layout file. A name that is no theme goes back to the layout's own theme. To keep a
+theme, switch to its layout.
+
+## What a theme holds
+
+```js
+export default {
+  role: {
+    bg: "#000000",      // background and the gaps between blocks
+    ink: "#000000",     // text set on a block of colour
+    frame: "#ff9900",   // the elbows, the title bar, the space name
+    frame2: "#ff9966",  // the frame's second hue: arm segments, a pseudo-tab that is not shown
+    frame3: "#ffcc99",  // the frame's third hue: arm segments, plain tabs and buttons
+    active: "#ff9900",  // what is selected
+    alert: "#ff5544",   // waits on you
+    done: "#ffcc66",    // finished
+    working: "#99ccff", // busy
+    idle: "#666688",    // standing by
+    hover: "#ffcc99",   // a grey button under the pointer
+    text: "#ffcc99",    // content text
+    section: "#ff9966", // section headings
+    label: "#ff9966",   // small field labels on Striker's board
+    neutral: "#666688", // inactive, offline, zero
+    track: "#333344",   // the empty part of a progress bar
+  },
+  spaces: ["#cc99cc", "#9999ff", "#aa77cc"], // tell machines apart, one per machine section
+  herdr: { ansi0: "#000000", /* … ansi15, dim, input, muted, popover, raised, selection */ },
+  fonts: { terminal: "Victor Mono", ui: "Antonio" },
+};
+```
+
+| Key | Holds |
+| --- | --- |
+| `role` | every role as `#rrggbb`, six digits; a role left out takes the LCARS colour |
+| `spaces` | the colours that tell machines apart, at least one |
+| `herdr` | what Herdr draws itself and no role gives: the terminal's sixteen colours and Herdr's surfaces; left out, LCARS's |
+| `fonts` | the layout's terminal font and its own font; left out, LCARS's |
+
+What each role is used for is listed in `docs/lcars-colors.md` in the repo.
+
+## Adding a theme
+
+1. Copy `lcars/themes/lcars.js` to `lcars/themes/<name>.js` and change the colours.
+2. List it in `lcars/themes/index.js`:
+
+   ```js
+   import lcars from "./lcars.js";
+   import nemesis from "./nemesis.js";
+
+   export const THEMES = { lcars, nemesis };
+   ```
+
+3. Write its layout: `node lcars/theme-layout.mjs <name>`. This makes `layouts/<name>.json`, the LCARS layout with
+   the theme's colours wherever Herdr draws something itself (terminals, pane borders, menus), and its fonts.
+4. Check it: `node lcars/bridge.check.mjs` prints `ok`, or names the role a theme lacks.
+5. Run the installer again (`.\install.ps1` or `./install.sh`). It copies every layout into Herdr's `layouts/` folder.
+   Restart Herdr and switch to the layout `<name>`.
+
+After changing a colour of an existing theme, run step 3 for that theme again. For the LCARS theme the check fails
+until `layouts/lcars.json` says the same as the theme.
+
+## What a theme does not change
+
+Shapes, sizes and words stay the frame's own in every theme: the elbows and round ends, the 14 px smallest text and
+the 44 px touch size, and what the labels say. A frame of another shape is another mod. It can use the mod's files
+that do not draw: `nav.js` (places and links), `overview.js`, `board.js`, `space.js`, `tree.js`, `blocks.js` and
+`addr.js`.
