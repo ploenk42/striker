@@ -399,8 +399,10 @@ func Read(r gitrepo.Repo, ref string) (Store, bool, error) {
 }
 
 // Merge returns main with, for each active change, the tasks.md/plan.md content of the
-// same change in the store of the branch named by the change's Branch. Archived changes
-// and branch-only changes are left alone. Inputs are not modified.
+// same change in the store of the branch named by the change's Branch, and the
+// capabilities of both copies (a delta may exist on only one of them: added on the
+// branch, or on the default branch after the branch was cut). Archived changes and
+// branch-only changes are left alone. Inputs are not modified.
 func Merge(main Store, branches map[string]Store) Store {
 	out := main
 	out.Changes = make([]Change, len(main.Changes))
@@ -420,10 +422,26 @@ func Merge(main Store, branches map[string]Store) Store {
 			out.Changes[i].Tasks = append([]Task(nil), bc.Tasks...)
 			out.Changes[i].TasksPath = bc.TasksPath
 			out.Changes[i].PlanPath = bc.PlanPath
-			out.Changes[i].Capabilities = append([]string{}, bc.Capabilities...)
+			out.Changes[i].Capabilities = union(c.Capabilities, bc.Capabilities)
 			out.Changes[i].Warnings = append([]string(nil), bc.Warnings...)
 			break
 		}
 	}
+	return out
+}
+
+// union is every string of a and b once, sorted; never nil.
+func union(a, b []string) []string {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, list := range [][]string{a, b} {
+		for _, s := range list {
+			if !seen[s] {
+				seen[s] = true
+				out = append(out, s)
+			}
+		}
+	}
+	sort.Strings(out)
 	return out
 }

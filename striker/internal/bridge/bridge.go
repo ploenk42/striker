@@ -85,13 +85,25 @@ func normTop(p string) string {
 	return p
 }
 
+// dubiousOwnership reports whether git refused a repo because another user
+// owns it. Git says so in the language of the machine; the hint under it
+// always names the setting safe.directory.
+func dubiousOwnership(err error) bool {
+	text := err.Error()
+	var xe *hc.ExecError
+	if errors.As(err, &xe) {
+		text += "\n" + xe.Stderr
+	}
+	return strings.Contains(text, "dubious ownership") || strings.Contains(text, "safe.directory")
+}
+
 // checkTop accepts only the top directory of a worktree, so a request cannot
 // make striker read an arbitrary directory.
 func checkTop(r gitrepo.Repo) error {
 	out, err := r.R.Git(r.Dir, "rev-parse", "--show-toplevel")
 	if err != nil {
 		// a repo owned by another user is a repo: say why git refuses it, not "no repo"
-		if strings.Contains(err.Error(), "dubious ownership") {
+		if dubiousOwnership(err) {
 			return fmt.Errorf("git refuses %s: owned by another user (dubious ownership; safe.directory)", r.Dir)
 		}
 		return fmt.Errorf("%s is not a git worktree", r.Dir)

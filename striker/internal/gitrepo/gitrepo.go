@@ -96,8 +96,9 @@ func nonEmptyLines(b []byte) []string {
 	return out
 }
 
-// DefaultBranch is origin's HEAD branch; without origin a local "main", else a local "master", else the
-// checked-out branch, else "main".
+// DefaultBranch is origin's HEAD branch; without origin a local "main", else a local "master", else the branch
+// of the main worktree (asked in a linked worktree, HEAD is that worktree's own branch), else the checked-out
+// branch, else "main".
 func (r Repo) DefaultBranch() string {
 	out, err := r.git("symbolic-ref", "--short", "refs/remotes/origin/HEAD")
 	if b := strings.TrimPrefix(strings.TrimSpace(string(out)), "origin/"); err == nil && b != "" {
@@ -107,6 +108,10 @@ func (r Repo) DefaultBranch() string {
 		if _, err := r.git("rev-parse", "--verify", "--quiet", "refs/heads/"+b); err == nil {
 			return b
 		}
+	}
+	// git lists the main worktree first
+	if wts, err := r.Worktrees(); err == nil && len(wts) > 0 && wts[0].Branch != "" {
+		return wts[0].Branch
 	}
 	if out, err := r.git("symbolic-ref", "--short", "HEAD"); err == nil && strings.TrimSpace(string(out)) != "" {
 		return strings.TrimSpace(string(out))

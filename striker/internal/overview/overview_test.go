@@ -184,6 +184,15 @@ func TestContextLinks(t *testing.T) {
 	if !reflect.DeepEqual(c.Links, []Link{{Title: "Room", Path: "room"}}) {
 		t.Errorf("subfolder links = %+v", c.Links)
 	}
+	// the other ways Markdown writes an inline link: a title after the path, the path in angle brackets, a path
+	// from the repo's top (also out of a subfolder); two links on one line
+	forms := "# V\n\n[Room](../openspec/specs/room/spec.md \"The room\") and [Heat](<../openspec/specs/heating/spec.md> 'h')\n" +
+		"[Nav]( /openspec/specs/bridge/nav/spec.md )\n[Out](/docs/x.md \"t\")\n"
+	c = ContextFrom([]byte(forms), "docs/VISION.md")
+	want = []Link{{Title: "Room", Path: "room"}, {Title: "Heat", Path: "heating"}, {Title: "Nav", Path: "bridge/nav"}}
+	if !reflect.DeepEqual(c.Links, want) {
+		t.Errorf("link forms = %+v", c.Links)
+	}
 	o := Build(repoview.View{}, Parts{Has: true, Context: &Context{File: "README.md"}}, status.Repo{})
 	if b, _ := json.Marshal(o.Context); !strings.Contains(string(b), `"links":[]`) {
 		t.Errorf("context json %s", b)

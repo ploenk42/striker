@@ -68,7 +68,8 @@ type Link struct {
 }
 
 var (
-	mdLinkRe  = regexp.MustCompile(`\[([^\]]+)\]\(([^)\s]+)\)`)
+	// an inline link: [text](path), the path also in <angle brackets>, and an optional "title" after it
+	mdLinkRe  = regexp.MustCompile(`\[([^\]]+)\]\(\s*<?([^)\s>]+)>?(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)`)
 	schemeRe  = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:`)
 	capSpecRe = regexp.MustCompile(`^openspec/specs/(.+)/spec\.md$`)
 )
@@ -99,7 +100,11 @@ func visionLinks(text []byte, file string) []Link {
 			if href == "" {
 				continue
 			}
-			p := path.Clean(path.Join(path.Dir(file), href))
+			// a path from the repo's top (/openspec/…), else relative to the vision file's folder
+			p := path.Clean(strings.TrimLeft(href, "/"))
+			if !strings.HasPrefix(href, "/") {
+				p = path.Clean(path.Join(path.Dir(file), href))
+			}
 			cm := capSpecRe.FindStringSubmatch(p)
 			if cm == nil || seen[cm[1]] {
 				continue

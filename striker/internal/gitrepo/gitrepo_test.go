@@ -149,6 +149,11 @@ func TestDefaultBranchWithoutOrigin(t *testing.T) {
 		{strictGit{"rev-parse --verify --quiet refs/heads/main": "a\n", "rev-parse --verify --quiet refs/heads/master": "b\n"}, "main"},
 		{strictGit{"rev-parse --verify --quiet refs/heads/master": "b\n"}, "master"},
 		{strictGit{"symbolic-ref --short HEAD": "trunk\n"}, "trunk"},
+		// asked in a linked worktree: the main worktree's branch (listed first), not this worktree's own
+		{strictGit{"symbolic-ref --short HEAD": "feature-x\n",
+			"worktree list --porcelain": "worktree /r\nHEAD aaa\nbranch refs/heads/trunk\n\nworktree /r-x\nHEAD bbb\nbranch refs/heads/feature-x\n"}, "trunk"},
+		// a detached main worktree names no branch: this worktree's own
+		{strictGit{"symbolic-ref --short HEAD": "feature-x\n", "worktree list --porcelain": "worktree /r\nHEAD aaa\ndetached\n"}, "feature-x"},
 		{strictGit{}, "main"},
 	}
 	for i, c := range cases {

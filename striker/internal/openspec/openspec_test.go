@@ -255,6 +255,15 @@ func TestChangeCapabilities(t *testing.T) {
 	if !reflect.DeepEqual(merged.Changes[0].Capabilities, []string{"bridge/nav", "room"}) {
 		t.Errorf("merge capabilities = %v", merged.Changes[0].Capabilities)
 	}
+	// a delta only the default branch has (added after the branch was cut) stays listed beside the branch's
+	main := Store{Changes: []Change{{Name: "a", Branch: "a", Capabilities: []string{"room", "x"}}}}
+	merged = Merge(main, map[string]Store{"a": s})
+	if !reflect.DeepEqual(merged.Changes[0].Capabilities, []string{"bridge/nav", "room", "x"}) {
+		t.Errorf("merge capabilities of both = %v", merged.Changes[0].Capabilities)
+	}
+	if !reflect.DeepEqual(main.Changes[0].Capabilities, []string{"room", "x"}) {
+		t.Errorf("input store changed: %v", main.Changes[0].Capabilities)
+	}
 }
 
 func TestCapabilitiesCount(t *testing.T) {
