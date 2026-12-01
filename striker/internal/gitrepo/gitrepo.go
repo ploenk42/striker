@@ -96,14 +96,22 @@ func nonEmptyLines(b []byte) []string {
 	return out
 }
 
-// DefaultBranch is origin's HEAD branch, else "main".
+// DefaultBranch is origin's HEAD branch; without origin a local "main", else a local "master", else the
+// checked-out branch, else "main".
 func (r Repo) DefaultBranch() string {
 	out, err := r.git("symbolic-ref", "--short", "refs/remotes/origin/HEAD")
-	b := strings.TrimPrefix(strings.TrimSpace(string(out)), "origin/")
-	if err != nil || b == "" {
-		return "main"
+	if b := strings.TrimPrefix(strings.TrimSpace(string(out)), "origin/"); err == nil && b != "" {
+		return b
 	}
-	return b
+	for _, b := range []string{"main", "master"} {
+		if _, err := r.git("rev-parse", "--verify", "--quiet", "refs/heads/"+b); err == nil {
+			return b
+		}
+	}
+	if out, err := r.git("symbolic-ref", "--short", "HEAD"); err == nil && strings.TrimSpace(string(out)) != "" {
+		return strings.TrimSpace(string(out))
+	}
+	return "main"
 }
 
 func numbers(re *regexp.Regexp, s string) []int {

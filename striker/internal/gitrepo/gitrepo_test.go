@@ -1,6 +1,7 @@
 package gitrepo
 
 import (
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -125,6 +126,35 @@ func TestDefaultBranchAndBranches(t *testing.T) {
 	}
 	if b := (Repo{R: &fakeGit{out: map[string]string{}}}).DefaultBranch(); b != "main" {
 		t.Fatalf("fallback = %q", b)
+	}
+}
+
+// strictGit answers only the calls it knows; any other call fails like git does.
+type strictGit map[string]string
+
+func (g strictGit) Git(dir string, args ...string) ([]byte, error) {
+	if out, ok := g[strings.Join(args, " ")]; ok {
+		return []byte(out), nil
+	}
+	return nil, errors.New("exit status 128")
+}
+
+func (g strictGit) Read(string) ([]byte, error) { return nil, nil }
+
+func TestDefaultBranchWithoutOrigin(t *testing.T) {
+	cases := []struct {
+		g    strictGit
+		want string
+	}{
+		{strictGit{"rev-parse --verify --quiet refs/heads/main": "a\n", "rev-parse --verify --quiet refs/heads/master": "b\n"}, "main"},
+		{strictGit{"rev-parse --verify --quiet refs/heads/master": "b\n"}, "master"},
+		{strictGit{"symbolic-ref --short HEAD": "trunk\n"}, "trunk"},
+		{strictGit{}, "main"},
+	}
+	for i, c := range cases {
+		if b := (Repo{R: c.g, Dir: "/r"}).DefaultBranch(); b != c.want {
+			t.Fatalf("case %d: default = %q, want %q", i, b, c.want)
+		}
 	}
 }
 
