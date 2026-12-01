@@ -62,8 +62,11 @@ block:
 | Added (not committed yet) | A 4 px blue bar on its left; the text stays tan |
 | Removed (in HEAD, gone from the worktree) | Gray and struck through, as plain text: a code block keeps its lines, a list shows one line per item |
 
-**Click on a link in the text:** a relative link moves the Bridge to that document's place (a capability spec, a
-change's design, its `plan.md` in PLAN, the vision); a web link opens in the system's browser.
+**Click on a link in the text:** a link to another Markdown file of the repo moves the Bridge to that document's
+place (a capability spec, a change's design, its `plan.md` in PLAN, the vision); a web link (`http`, `https`) or a
+mail link opens in the system's browser or mail program. Nothing else is followed: a link to a file that is no
+Markdown, or one with another scheme (`file:`, a program's own), does nothing, so a click in a document never starts
+a program.
 
 SPEC asks `striker serve` for the document when it opens and then every 10 seconds while it stays open.
 

@@ -1,6 +1,6 @@
 ---
 title: Navigation
-description: One way through a repo's documents: from the vision to the capability specs, to the changes that touch them, to their plans, and back.
+description: "One way through a repo's documents: from the vision to the capability specs, to the changes that touch them, to their plans, and back."
 ---
 
 The Bridge is the one place that shows a repo's vision, its capability specs, its changes and their plans. Tabs stay
@@ -24,7 +24,15 @@ OVERVIEW ──VISION SPEC ▸──▶ SPEC vision ──LINKED SPECS──▶ 
   open ones first.
 - **From a change to its plan and back:** the **PLAN ▸** and **SPEC ▸** pills in the arm switch between the
   change's documents and its tasks. The pseudo-tabs do the same: SPEC and PLAN keep the change.
-- **Links in the text** move the Bridge as well.
+- **Links in the text** move the Bridge as well: a link to another Markdown file of the repo goes to that
+  document's place, a web or mail link opens in your browser or mail program. Any other link does nothing.
+
+A change that has a worktree of its own is shown in that worktree's space: **SPEC ▸** and **PLAN ▸** select the
+space, so you read the files as they are on the change's branch and see its live cards. A change without a worktree
+is read from the checkout you are in.
+
+What you picked belongs to the space you picked it in. When you go to another space, the Bridge shows that space's
+own default again: OVERVIEW on a main checkout, PLAN of the worktree's change in a worktree.
 
 ## Breadcrumbs
 

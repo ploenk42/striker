@@ -52,7 +52,7 @@ Format from `briefs/lead.md` (JSON, UTF-8; a leading BOM is accepted):
 | `task` | what the agent works on, one sentence, or `null` |
 | `progress` | `{ "done": n, "total": m }`, or `null` when there are no countable steps |
 | `needs_you` | what the human has to decide; an empty list when nothing waits |
-| `needs_you[].spec` | the document to decide on, as a path relative to the repo; required on `abnahme`, optional otherwise, never a URL. A click on the entry on the board selects the agent's space and shows its Bridge at that document (a design in SPEC, a `plan.md` in PLAN) |
+| `needs_you[].spec` | the document to decide on: a Markdown file, as a path relative to the repo (an absolute path inside the repo is taken too); required on `abnahme`, optional otherwise, never a URL. A click on the entry on the board selects the agent's space and shows its Bridge at that document (a design in SPEC, a `plan.md` in PLAN). With any other path the click goes to the agent's terminal, as without `spec` |
 | `note` | the latest state in one sentence |
 | `requests` | only for relayed leads (repos with a `user`); left out otherwise |
 
