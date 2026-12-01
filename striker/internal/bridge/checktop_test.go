@@ -12,7 +12,7 @@ import (
 type refusingGit struct{ err error }
 
 func (g refusingGit) Git(string, ...string) ([]byte, error) { return nil, g.err }
-func (g refusingGit) Read(string) ([]byte, error)            { return nil, g.err }
+func (g refusingGit) Read(string) ([]byte, error)           { return nil, g.err }
 
 func TestCheckTopDubiousOwnership(t *testing.T) {
 	err := checkTop(gitrepo.Repo{R: refusingGit{errors.New("exit status 128: fatal: detected dubious ownership in repository at '/opt/x'")}, Dir: "/opt/x"})
