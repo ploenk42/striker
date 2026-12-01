@@ -21,15 +21,18 @@ import { terminalState, cardBottom, ruleColor } from "./addr.js";
 import { repoPathFor, spaceTerminals, repoNotice } from "./space.js";
 import { overviewRows, coordCard, changeColor, changeStatus, interruptedText, nowTask, afterText, briefingLine, itemLabel,
   registerSummary, isMainCheckout, defaultMode, changeSpace, repoName, docHeadings, newestFirst, doneSummary, defaultOpen, tocLine,
-  barColors, firstMode, commitsLine, planCard, READY_TEXT } from "./overview.js";
-import { placeFor, contextFiles, firstFile, changedBy, visionSpecs, crumbs, switchMode, linkTarget, changeDir, normPath,
-  sameCtx } from "./nav.js";
+  barColors, firstMode, commitsLine, planCard, taskSteps, READY_TEXT } from "./overview.js";
+import { placeFor, contextFiles, firstFile, changedBy, visionSpecs, crumbs, switchMode, linkTarget, normPath, sameCtx,
+  repoRelative, planFile, isArchiveDate } from "./nav.js";
 
 export const BRIDGE_KEY = "bridge.view"; // "overview" | "plan" | "spec" while the Bridge is shown, else null
 export const OVERVIEW_KEY = "bridge.overview"; // the /overview answer for the shown place
 // where the person went in this place (nav.js place without its mode, which is BRIDGE_KEY): { machine, cwd, ctx,
 // file }; null: the place's default (a linked worktree's own change, else the vision in SPEC and no change in PLAN)
 export const PICK_KEY = "bridge.pick";
+// { machine, cwd } of a place that a jump opened at a document (openPlace: a board entry, a PLAN ▸ into a change's
+// worktree space). The poll that arrives there keeps the pick; any other change of place drops the pick.
+export const JUMP_KEY = "bridge.jump";
 export const OV_OPEN_KEY = "bridge.ovopen"; // OVERVIEW's expanded row: { machine, cwd, key } (key null: all collapsed)
 // the open change row's table of contents: { machine, cwd, change, parts: [{ label, heads }] } (from /doc, so each
 // heading keeps its file's label; /repo's view.plans[].toc has the same headings flat and is the fallback)
@@ -206,8 +209,9 @@ let lastPlace = null; // the place the last poll saw while the Bridge was shown
 // applies on a main checkout, unless the person chose the mode (CHOSEN_KEY, set by a pseudo-tab or command).
 export async function pollBridge() {
   try {
-    await pollOnce();
-    if (shared(POLL_ERROR_KEY)) setShared(POLL_ERROR_KEY, null);
+    // only a poll that ran to its end clears the error: one that found nothing to do (hidden, or another still out)
+    // says nothing about the last failure
+    if (await pollOnce() && shared(POLL_ERROR_KEY)) setShared(POLL_ERROR_KEY, null);
   } catch (e) {
     // a poll that throws would leave the Bridge at SCANNING without a word: say what broke
     const msg = `${e?.message ?? e} ${String(e?.stack ?? "").split("\n").slice(0, 3).join(" | ")}`.slice(0, 300);
@@ -216,25 +220,32 @@ export async function pollBridge() {
 }
 const POLL_ERROR_KEY = "bridge.poll_error";
 
+// true when it polled (to the end, or it throws); false when there was nothing to do
 async function pollOnce() {
   let mode = shared(BRIDGE_KEY);
-  if (!mode) { lastMode = null; lastPlace = null; return; }
+  if (!mode) { lastMode = null; lastPlace = null; return false; }
   const w = where();
-  if (!w) return;
-  if (asking && Date.now() - asking < 30000) return;
+  if (!w) return false;
+  if (asking && Date.now() - asking < 30000) return false;
   asking = Date.now();
   try {
     const path = await toplevel(w.machine, w.cwd);
     const key = `${w.machine ?? ""}|${w.cwd}`;
+    const jump = shared(JUMP_KEY);
+    const jumpedHere = samePlace(jump, w);
     if (lastPlace !== null && lastPlace !== key) {
-      // a pick made for the new place (a board entry opened it at a document) keeps it and its mode
-      const pick = shared(PICK_KEY);
-      if (pick && !samePlace(pick, w)) setShared(PICK_KEY, null);
-      if (!pickFor(w)) {
+      // Another place: a pick belongs to the place it was made in, so it goes, and the mode becomes this place's
+      // default. The exception is a jump (openPlace: a board entry or a PLAN ▸ opened this space at a document):
+      // its pick and its mode stay. The jump's mark is used up either way.
+      if (jump) setShared(JUMP_KEY, null);
+      if (!(jumpedHere && pickFor(w))) {
+        if (shared(PICK_KEY)) setShared(PICK_KEY, null);
         const want = defaultMode(await mainCheckout(w.machine, path));
         if (shared(CHOSEN_KEY)) setShared(CHOSEN_KEY, null);
         if (shared(BRIDGE_KEY) === mode && want !== mode) { setShared(BRIDGE_KEY, want); mode = want; }
       }
+    } else if (jumpedHere) {
+      setShared(JUMP_KEY, null); // arrived without a change of place (the Bridge was hidden, or it is this space)
     } else if (lastPlace === null && !pickFor(w)) {
       const want = firstMode(mode, await mainCheckout(w.machine, path), !!shared(CHOSEN_KEY));
       if (shared(BRIDGE_KEY) === mode && want !== mode) { setShared(BRIDGE_KEY, want); mode = want; }
@@ -280,6 +291,7 @@ async function pollOnce() {
       }
     }
     lastMode = mode;
+    return true;
   } finally {
     asking = 0;
   }
@@ -313,7 +325,10 @@ async function ask(key, url, w, path, extra = {}) {
 export function showBridge(mode) {
   if (!mode) { restoreBottom(); showMode(null); return; }
   const w = where();
-  if (!w) { showMode(mode); return; }
+  // nothing picked in this place: its default in that mode (the worktree's own change, else the vision or the list
+  // of changes), also when /space has not answered for it yet. Storing that default as a pick would hide the own
+  // change behind it.
+  if (!w || (mode !== "overview" && !pickFor(w))) { showMode(mode); return; }
   goPlace(w, switchMode(placeHere(w, shared(BRIDGE_KEY) || mode), mode));
 }
 
@@ -325,51 +340,88 @@ function showMode(mode) {
   run("layout.select", { stack: "work-view", child: mode ? "bridge" : "main" });
 }
 
-// Go to a place in the shown space (w): OVERVIEW drops the pick; SPEC and PLAN keep it as this place's pick.
+// Go to a place in the shown space (w): SPEC and PLAN of a context keep it as this place's pick. OVERVIEW, and a
+// place without a context (the place's default in that mode), drop the pick.
 function goPlace(w, place) {
   if (!place) return;
-  if (place.mode === "overview" || !w) {
-    if (pickFor(w)) setShared(PICK_KEY, null);
+  if (place.mode === "overview" || !w || !place.ctx) {
+    if (shared(PICK_KEY)) setShared(PICK_KEY, null);
     showMode(place.mode);
     return;
   }
-  setShared(PICK_KEY, { machine: w.machine, cwd: w.cwd, ctx: place.ctx ?? null, file: place.file ?? null });
+  const was = pickFor(w);
+  const moved = !was || !sameCtx(was.ctx ?? null, place.ctx) || (was.file ?? null) !== (place.file ?? null);
+  setShared(PICK_KEY, { machine: w.machine, cwd: w.cwd, ctx: place.ctx, file: place.file ?? null });
+  // another document starts at its top (the reading area keeps one scroll position for all of them)
+  if (moved) { try { readerScroll?.scroll_to_item?.(0); } catch { /* no reading area in this copy */ } }
   showMode(place.mode);
 }
 
-// Striker's board: select a space and show its Bridge at a place (a needs_you entry's document). false: no place
-// for that space (the board then focuses the terminal).
+// SPEC's and PLAN.MD's reading area scrolls with one handle (main.js makes it for the Bridge's part and hands it to
+// bridge()); kept here so a move to another document can put it back to the top.
+let readerScroll = null;
+export function setReaderScroll(handle) { readerScroll = handle ?? null; }
+
+// A jump: select a space and show its Bridge at a place (Striker's board for a needs_you entry's document, PLAN ▸
+// for a change with a worktree of its own). false: no place for that space.
 export function openPlace(spaceId, place) {
   const s = spaces().find((x) => x.id === spaceId);
   const w = whereOf(s);
   if (!s || !w || !place) return false;
+  // the poll that sees the place change keeps a jump's pick and mode (pollOnce)
+  setShared(JUMP_KEY, { machine: w.machine, cwd: w.cwd });
   run("space.select", { id: spaceId });
   goPlace(w, place);
   return true;
 }
 
-// a link that leaves the repo: the system's opener (errors ignored)
-const OPENER = { macos: ["open"], windows: ["cmd", "/c", "start", ""], linux: ["xdg-open"] };
+// Striker's board: the document a needs_you entry names (`spec`, as the agent wrote it: relative to its repo, or an
+// absolute path inside it), shown in the asking agent's space. false: no such space, or no Markdown file of its
+// repo (the board then focuses the terminal).
+export function openSpec(spaceId, spec) {
+  const w = whereOf(spaces().find((x) => x.id === spaceId));
+  if (!w) return false;
+  const rel = repoRelative(spec, w.cwd);
+  return rel ? openPlace(spaceId, placeFor(rel)) : false;
+}
+
+// A web or mail link (nav.js lets nothing else out): the system's opener, errors ignored. Windows without a shell:
+// `cmd /c start` would read an "&" in the address as the start of another command.
+const OPENER = { macos: ["open"], windows: ["rundll32", "url.dll,FileProtocolHandler"], linux: ["xdg-open"] };
 function openOutside(url) {
   const [cmd, ...args] = OPENER[hostWindow()?.platform] ?? OPENER.linux;
   exec(cmd, [...args, url]).catch(() => {});
 }
 
 // A link clicked in a shown file: a place in this repo, else the system's opener. TextView may hand a link
-// resolved to a file URL: inside this repo it is taken as repo-relative.
+// resolved to a file URL: inside this repo (its top folder, as Striker was asked) it is taken as repo-relative.
 function followLink(w, file, url, ov) {
   let href = String(url ?? "");
   const m = /^file:\/\/\/?(.*)$/i.exec(href);
   if (m) {
-    const abs = normPath(decodeURIComponent(m[1]));
-    const top = normPath(w.cwd).replace(/^\//, "");
-    const rel = abs.replace(/^\//, "");
-    if (top && rel.toLowerCase().startsWith(`${top.toLowerCase()}/`)) href = `/${rel.slice(top.length + 1)}`;
+    let path = m[1];
+    try { path = decodeURIComponent(path); } catch { /* a stray %: taken as written */ }
+    const abs = normPath(path).replace(/^\//, "");
+    const top = normPath(overviewHere(w)?.path ?? w.cwd).replace(/^\//, "").replace(/\/+$/, "");
+    if (top && abs.toLowerCase().startsWith(`${top.toLowerCase()}/`)) href = `/${abs.slice(top.length + 1)}`;
   }
   const t = linkTarget(file, href, ov?.context?.file ?? null);
   if (!t) return;
   if (t.outside) { openOutside(t.outside); return; }
-  goPlace(w, t);
+  goChange(w, t);
+}
+
+// Go to a place of a change: in the space of the change's own worktree when it has one (its files and live cards
+// are there; the main checkout holds the default branch's copy), else in this space. Any other place: here.
+function goChange(w, place) {
+  const ctx = place?.ctx;
+  if (ctx?.kind === "change" && !ctx.archived) {
+    const o = overviewHere(w);
+    const c = (o?.data?.inventory?.changes ?? []).find((x) => x?.name === ctx.name);
+    const sp = c ? changeSpace(c, spaces(), repoName(shared(FLEET_KEY)?.repos ?? [], w.machine, o?.path ?? w.cwd), w.machine) : null;
+    if (sp && !sp.active && openPlace(sp.id, place)) return;
+  }
+  goPlace(w, place);
 }
 
 // The bottom field is the layout block `bridge-bottom` under the rule block `bridge-rule`. Showing a terminal
@@ -464,13 +516,23 @@ export function pickChange(name) {
   goPlace(w, { mode: "plan", ctx: { kind: "change", name }, file: null });
 }
 
-// lcars.coordinator / lcars.repo (keys.json, herdr-app do): what a click on the plan title or ◂ REPO does
+// lcars.coordinator / lcars.repo (keys.json, herdr-app do): what a click on COORD ▸ or ◂ REPO does
 export function bottomCommand(c) {
   if (c === "repo") { setBottom({ kind: "repo" }); return; }
   if (c !== "coordinator") return;
-  const plan = shared(SPACE_KEY)?.data?.plan;
-  const coord = plan?.coordinator || shared(SPACE_KEY)?.data?.coordinator || null;
-  if (plan && coord) setBottom({ kind: "terminal", address: coord, label: `COORDINATOR · ${up(plan.title || plan.topic)}` });
+  const w = where();
+  if (!w) return;
+  const st = shared(SPACE_KEY);
+  const data = samePlace(st, w) ? st.data : null;
+  const plan = data?.plan;
+  // a legacy plan with nothing picked: its own coordinator, as its COORD ▸ pill says
+  if (plan?.legacy && !pickFor(w)) {
+    const coord = plan.coordinator || data.coordinator || null;
+    if (coord) setBottom({ kind: "terminal", address: coord, label: `COORDINATOR · ${up(plan.title || plan.topic)}` });
+    return;
+  }
+  // else the shown change's, found as the COORD ▸ pill finds it (the worktree's own, or the one /overview lists)
+  coordPill(w, placeHere(w, shared(BRIDGE_KEY) || "plan").ctx)?.fn();
 }
 
 // --- drawing ---------------------------------------------------------------------------------------
@@ -479,21 +541,6 @@ export function bottomCommand(c) {
 const OVAL = { todo: ROLE.frame, interrupted: ROLE.neutral, working: ROLE.working, needs_you: ROLE.alert, done: ROLE.done };
 const COLUMNS = [["working", "WORKING", ROLE.working], ["needs_you", "NEEDS YOU", ROLE.alert], ["done", "DONE", ROLE.done]];
 const short = (t) => (t.issue != null ? `#${t.issue}` : `TASK ${t.id || t.n}`);
-
-// The task's steps: its top-level "- [ ]" / "- [x]" lines, or numbered "1." lines (no tick of their own: done is
-// null), each with the indented lines under it.
-function steps(body) {
-  const out = [];
-  let cur = null;
-  for (const line of String(body ?? "").split(/\r?\n/)) {
-    const m = /^- \[( |x|X)\]/.exec(line);
-    if (m) { cur = { done: m[1] !== " ", md: line }; out.push(cur); }
-    else if (/^\d+\.\s/.test(line)) { cur = { done: null, md: line }; out.push(cur); }
-    else if (cur && /^\s+\S/.test(line)) cur.md += `\n${line}`;
-    else if (line.trim()) cur = null;
-  }
-  return out;
-}
 
 // the task the person is most likely on: working, else waiting on them, else interrupted, else the first not started
 const current = (tasks) => nowTask(tasks)?.n ?? null;
@@ -505,7 +552,7 @@ function oval(t) {
 }
 
 function stepList(t) {
-  const list = steps(t.body);
+  const list = taskSteps(t.body);
   if (!list.length) return div().px(12).py(6).text_size(TEXT_MIN).font_weight(700).text_color(ROLE.ink).child("NO STEPS");
   const at = t.state === "done" ? -1 : list.findIndex((s) => s.done === false);
   return v_flex().w_full().px(12).pt(4).pb(8).gap(2).children(list.map((s, j) => {
@@ -902,11 +949,14 @@ function contextView(place, w, scroll) {
     return notice(text, text === "NO REPO FOR THIS SPACE" ? ROLE.neutral : ROLE.alert);
   }
   const files = contextFiles(ctx, ov, plan);
+  const file = place.file ?? firstFile(ctx, ov, plan);
+  // a document of the context that is none of its listed files (reached by a link or a board entry) gets a row of
+  // its own, so its headings and its name in the breadcrumbs show
+  if (file && !files.some((f) => f.file === file)) files.push({ label: up(file.split("/").pop()), file });
   if (!files.length) {
     return notice(ctx?.kind === "vision" ? "NO VISION FOUND (README OR CONTEXT FILE)" : "NOTHING TO SHOW HERE", ROLE.frame);
   }
-  const file = place.file ?? firstFile(ctx, ov, plan);
-  const go = (p) => goPlace(w, p);
+  const go = (p) => goChange(w, p);
   const toCap = (path) => ({ mode: "spec", ctx: { kind: "capability", path }, file: null });
   const rows = files.map((f) => ({ ...f, onClick: () => go({ mode: "spec", ctx, file: f.file }),
     pill: f.cap ? { word: "SPEC ▸", fn: () => go(toCap(f.cap)) } : null }));
@@ -921,14 +971,17 @@ function contextView(place, w, scroll) {
       v.missing.forEach((p) => cross.push({ label: p, warn: true, onClick: () => go(toCap(p)) }));
     }
   } else if (ctx?.kind === "capability") {
-    const cb = changedBy(ctx.path, ov);
+    // every change from /repo once it answered; until then /overview's (its archived list is cut to the newest)
+    const r = shared(REPO_KEY);
+    const cb = changedBy(ctx.path, ov, samePlace(r, w) ? r.data?.view?.plans ?? null : null);
     cross.push({ section: "CHANGED BY" });
     cb.open.forEach((name) => {
       const c = { kind: "change", name };
       cross.push({ label: name, onClick: () => go({ mode: "spec", ctx: c, file: null }), pill: { word: "PLAN ▸", fn: () => go({ mode: "plan", ctx: c, file: null }) } });
     });
-    cb.archived.forEach((a) => cross.push({ label: a.name, meta: a.date, dim: true,
-      onClick: () => go({ mode: "spec", ctx: { kind: "change", name: a.name, archived: a.date }, file: null }) }));
+    // an archive folder without a date has no path to read: listed, not pressable
+    cb.archived.forEach((a) => cross.push({ label: a.name, meta: a.date, dim: true, onClick: isArchiveDate(a.date)
+      ? () => go({ mode: "spec", ctx: { kind: "change", name: a.name, archived: a.date }, file: null }) : null }));
     if (!cb.open.length && !cb.archived.length) cross.push({ label: "NO CHANGE TOUCHES IT", note: true });
   } else if (ctx?.kind === "change" && ctx.archived) {
     cross.push({ section: `ARCHIVED ${ctx.archived}` });
@@ -947,7 +1000,7 @@ function contextView(place, w, scroll) {
 // change the list of open changes to pick from
 function planPlace(place, w, scroll) {
   const ctx = place.ctx;
-  const go = (p) => goPlace(w, p);
+  const go = (p) => goChange(w, p);
   const repo = repoHere(w);
   if (ctx?.kind !== "change") return pickList(w, place, go, repo);
   const { plan, own } = planFor(w, ctx);
@@ -956,10 +1009,13 @@ function planPlace(place, w, scroll) {
     if (!own && !samePlace(r, w)) return notice("SCANNING …", ROLE.neutral);
     return notice(r?.error ? repoNotice(r.error) : `NO CHANGE ${ctx.name}`, r?.error ? ROLE.alert : ROLE.frame);
   }
-  const planMd = `${changeDir(ctx)}/plan.md`;
+  // a legacy plan (docs/superpowers) has no change folder: its own spec and plan file, when it names them
+  const planMd = planFile(ctx, plan);
   const showMd = !!place.file;
-  const pills = [{ word: "SPEC ▸", fn: () => go({ mode: "spec", ctx, file: null }) },
-    showMd ? { word: "CARDS ▸", fn: () => go({ mode: "plan", ctx, file: null }) } : { word: "PLAN.MD ▸", fn: () => go({ mode: "plan", ctx, file: planMd }) }];
+  const pills = [];
+  if (!plan.legacy || plan.spec) pills.push({ word: "SPEC ▸", fn: () => go({ mode: "spec", ctx, file: null }) });
+  if (showMd) pills.push({ word: "CARDS ▸", fn: () => go({ mode: "plan", ctx, file: null }) });
+  else if (planMd) pills.push({ word: "PLAN.MD ▸", fn: () => go({ mode: "plan", ctx, file: planMd }) });
   const cp = coordPill(w, ctx);
   if (cp) pills.push(cp);
   const st = shared(SPACE_KEY);
@@ -975,7 +1031,8 @@ function planPlace(place, w, scroll) {
 function pickList(w, place, go, repo) {
   const o = overviewHere(w);
   if (!o) return notice("SCANNING …", ROLE.neutral);
-  const changes = o.data?.inventory?.changes ?? [];
+  // the changes OVERVIEW lists: the open ones, and in a repo without openspec/ its legacy plans that are not done
+  const changes = o.data ? overviewRows(o.data).filter((r) => r.kind === "change").map((r) => r.change) : [];
   const rows = [];
   changes.forEach((c, i) => {
     if (i > 0) rows.push(line(`pick-${i}`));
@@ -1160,15 +1217,6 @@ function changeBody(i, c, vp, w) {
   return ovBody(i, kids);
 }
 
-// PLAN ▸ on a change: its worktree's own space (selected, PLAN of its change there), else PLAN read-only from the
-// main checkout
-function openChange(c, legacy, w, repo) {
-  const place = { mode: "plan", ctx: { kind: "change", name: c.name }, file: null };
-  const sp = legacy ? null : changeSpace(c, spaces(), repo, w.machine);
-  if (sp && openPlace(sp.id, place)) return;
-  goPlace(w, place);
-}
-
 // two pills on a row's head (SPEC ▸ and PLAN ▸)
 const ovButtons = (list, onBlack) => h_flex().flex_none().gap(0).items_center()
   .children(list.filter(Boolean).map(([id, word, fn]) => ovButton(id, word, fn, onBlack)));
@@ -1207,9 +1255,11 @@ function overviewView(w, now) {
       const ready = changeStatus(c) === "ready" ? READY_TEXT : null;
       const label = [c.name, `${Number(c.done) || 0}/${Number(c.total) || 0}`, after, ready].filter(Boolean).join(" · ");
       els.push(ovRow(i, { open: isOpen, onToggle: toggle(r.key), oval: ovOval(changeColor(c), c.state === "needs_you"), label,
+        // SPEC ▸ and PLAN ▸ of a change with a worktree of its own go to that worktree's space (goChange); any
+        // other change, and a legacy plan, is read from here
         extra: (onBlack) => ovButtons([
-          r.legacy ? null : [`bridge-ov-spec-${i}`, "SPEC ▸", () => goPlace(w, { mode: "spec", ctx: { kind: "change", name: c.name }, file: null })],
-          [`bridge-ov-plan-${i}`, "PLAN ▸", () => openChange(c, r.legacy, w, repo)]], onBlack),
+          r.legacy ? null : [`bridge-ov-spec-${i}`, "SPEC ▸", () => goChange(w, { mode: "spec", ctx: { kind: "change", name: c.name }, file: null })],
+          [`bridge-ov-plan-${i}`, "PLAN ▸", () => goChange(w, { mode: "plan", ctx: { kind: "change", name: c.name }, file: null })]], onBlack),
         body: changeBody(i, c, vp, w), card: changeCard(c, items, vp, o.path ?? w.cwd, i) }));
     } else if (r.kind === "register") {
       const n = r.items.length;
@@ -1231,7 +1281,8 @@ function overviewView(w, now) {
       const list = newestFirst(r.archived);
       const body = ovBody(i, list.length ? list.map((a, k) => {
         const el = ovLine(`bridge-ov-arch-${k}`, `☑ ${a.name}${a.date ? ` · ${a.date}` : ""}`);
-        return a.date ? press(el, () => goPlace(w, { mode: "spec", ctx: { kind: "change", name: a.name, archived: a.date }, file: null })) : el;
+        // an archive folder without a date has no path to read: listed, not pressable
+        return isArchiveDate(a.date) ? press(el, () => goPlace(w, { mode: "spec", ctx: { kind: "change", name: a.name, archived: a.date }, file: null })) : el;
       })
         : [ovLine("bridge-ov-noarch", "NOTHING ARCHIVED YET")]);
       const sum = doneSummary(list);

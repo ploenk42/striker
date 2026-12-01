@@ -121,6 +121,29 @@ export function interruptedText(change, plan) {
   return last ? `INTERRUPTED · LAST DONE ${last.id} ${up(last.title)}` : `INTERRUPTED AT TASK ${at}`;
 }
 
+// A task's steps from its plan text: the top-level "- [ ]" / "- [x]" lines, or numbered "1." lines (no tick of
+// their own: `done` is null), each with the indented lines under it (`md`). What stands in a code block that
+// starts at the margin is text, never a step.
+export function taskSteps(body) {
+  const out = [];
+  let cur = null;
+  let fence = null; // the mark of the open code block
+  for (const line of String(body ?? "").split(/\r?\n/)) {
+    const f = /^(`{3,}|~{3,})/.exec(line);
+    if (fence) {
+      if (f && f[1][0] === fence[0] && f[1].length >= fence.length) fence = null;
+      continue;
+    }
+    if (f) { fence = f[1]; cur = null; continue; }
+    const m = /^- \[( |x|X)\]/.exec(line);
+    if (m) { cur = { done: m[1] !== " ", md: line }; out.push(cur); }
+    else if (/^\d+\.\s/.test(line)) { cur = { done: null, md: line }; out.push(cur); }
+    else if (cur && /^\s+\S/.test(line)) cur.md += `\n${line}`;
+    else if (line.trim()) cur = null;
+  }
+  return out;
+}
+
 // The task the change is on (◂ NOW): working, else waiting on the person, else interrupted, else the first todo.
 export function nowTask(tasks) {
   const list = arr(tasks);

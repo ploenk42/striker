@@ -11,7 +11,8 @@ import { board, pollFleet, pollCrew, fixStrikerPrompt, fleetCounts, showBoard, V
 import { C, ROLE, STATUS, SPACE_COLORS, TEXT_MIN, TEXT_BODY, TOUCH } from "./palette.js";
 import { crewLines, crewEntry } from "./space.js";
 import { stardate } from "./stardate.js";
-import { bridge, bridgeBottom, bridgeRule, bottomCommand, checkBottom, restoreBottom, pollBridge, showBridge, pickChange, BRIDGE_KEY, TICK as BRIDGE_TICK } from "./bridge.js";
+import { bridge, bridgeBottom, bridgeRule, bottomCommand, checkBottom, restoreBottom, pollBridge, showBridge, pickChange,
+  setReaderScroll, BRIDGE_KEY, TICK as BRIDGE_TICK } from "./bridge.js";
 
 // leaving Striker's board or the Bridge: any click that picks a space, tab or agent shows the terminals again
 const toTerminals = () => {
@@ -64,7 +65,8 @@ async function shepherdr() {
   // merging counts as working: Shepherdr is busy with it
   return { url, need: asks.length + count("need"), ready: count("ready"), working: count("work", "merging") };
 }
-const OPENER = { macos: ["open"], windows: ["cmd", "/c", "start", ""], linux: ["xdg-open"] };
+// the system's opener; Windows without a shell (`cmd /c start` reads an "&" in the address as another command)
+const OPENER = { macos: ["open"], windows: ["rundll32", "url.dll,FileProtocolHandler"], linux: ["xdg-open"] };
 const openUrl = (url) => {
   const [cmd, ...args] = OPENER[window()?.platform] ?? OPENER.linux;
   return exec(cmd, [...args, url]).catch(() => {});
@@ -109,7 +111,9 @@ export default class Lcars extends View {
     }
     // the Bridge asks Striker for its space only while it is shown; the tick itself fetches nothing
     if (part === "bridge") {
-      this.specScroll = ScrollHandle.new(); // SPEC mode's reading area: a heading click scrolls it
+      // the reading area of SPEC and PLAN.MD: a heading click scrolls it, another document starts at its top
+      this.specScroll = ScrollHandle.new();
+      setReaderScroll(this.specScroll);
       cx.spawn(async () => { await pollBridge(); });
       cx.timer.every(BRIDGE_TICK, (cx) => cx.spawn(async () => { await pollBridge(); }));
     }

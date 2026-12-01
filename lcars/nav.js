@@ -45,6 +45,28 @@ export function normPath(p) {
 }
 
 const baseName = (p) => String(p ?? "").split("/").pop();
+const isMarkdown = (p) => /\.md$/i.test(String(p ?? ""));
+
+// an archive date as Striker reports it for a dated archive folder (an undated one is "unknown" and has no path)
+export const isArchiveDate = (d) => /^\d{4}-\d{2}-\d{2}$/.test(String(d ?? ""));
+
+// A document path as an agent wrote it (a needs_you entry's `spec`), made relative to the repo at `top`: an
+// absolute path inside the repo loses the repo's folder (compared without case on a Windows drive). null: no
+// Markdown file, a URL, a path outside the repo, or one that climbs out with "..".
+export function repoRelative(path, top = "") {
+  if (typeof path !== "string" || !path.trim() || hasScheme(path.trim())) return null;
+  let p = normPath(path);
+  if (isAbsolute(path.trim())) {
+    const t = normPath(top).replace(/\/+$/, "");
+    if (!t) return null;
+    const drive = /^[A-Za-z]:/.test(t);
+    const inside = drive ? p.toLowerCase().startsWith(`${t.toLowerCase()}/`) : p.startsWith(`${t}/`);
+    if (!inside) return null;
+    p = p.slice(t.length + 1);
+  }
+  if (!p || !isMarkdown(p) || p.split("/").includes("..")) return null;
+  return p;
+}
 
 // --- places ---
 
@@ -98,12 +120,14 @@ export function changeCaps(ctx, ov, plan = null) {
 }
 
 // The files SPEC lists for a context: [{ label, file, cap? }]. A change: PROPOSAL, DESIGN (unless /repo's plan
-// says it has none), one DELTA per capability its deltas touch. plan.md is not here: it lives in PLAN.
+// says it has none), one DELTA per capability its deltas touch. plan.md is not here: it lives in PLAN. A legacy
+// plan (docs/superpowers, `plan.legacy`) has no change folder: its spec alone, when it has one.
 export function contextFiles(ctx, ov, plan = null) {
   if (!ctx) return [];
   if (ctx.kind === "vision") return ov?.context?.file ? [{ label: "VISION", file: ov.context.file }] : [];
   if (ctx.kind === "capability") return [{ label: up(ctx.path), file: `openspec/specs/${ctx.path}/spec.md` }];
   if (ctx.kind === "change") {
+    if (plan?.legacy) return plan.spec ? [{ label: "SPEC", file: normPath(plan.spec) }] : [];
     const dir = changeDir(ctx);
     const out = [{ label: "PROPOSAL", file: `${dir}/proposal.md` }];
     if (!plan || plan.spec) out.push({ label: "DESIGN", file: plan?.spec ? normPath(plan.spec) : `${dir}/design.md` });
@@ -124,23 +148,40 @@ export function firstFile(ctx, ov, plan = null) {
 // The file a place shows in SPEC: the picked one, else the context's first.
 export const placeFile = (place, ov, plan = null) => place?.file ?? firstFile(place?.ctx, ov, plan);
 
-// The changes whose deltas touch a capability: open ones by name, archived ones newest first.
-export function changedBy(cap, ov) {
-  const inv = ov?.inventory ?? {};
+// The plan text PLAN shows beside the tasks: an OpenSpec change's plan.md, a legacy plan's own file (/repo's
+// `plan.plan`); null when a legacy plan names none.
+export function planFile(ctx, plan = null) {
+  if (ctx?.kind !== "change") return null;
+  if (plan?.legacy) return plan.plan ? normPath(plan.plan) : null;
+  return `${changeDir(ctx)}/plan.md`;
+}
+
+// The changes whose deltas touch a capability: open ones by name, archived ones newest first. `plans` (/repo's
+// view.plans, every change with its capabilities) is the whole list; without it /overview's inventory, which
+// holds only the newest archived changes.
+export function changedBy(cap, ov, plans = null) {
   const touches = (c) => arr(c?.capabilities).includes(cap);
+  const byDate = (a, b) => String(b.date).localeCompare(String(a.date));
+  if (Array.isArray(plans)) {
+    const mine = plans.filter((p) => p?.topic && !p.legacy && touches(p));
+    return { open: mine.filter((p) => !p.archived).map((p) => p.topic),
+      archived: mine.filter((p) => p.archived).map((p) => ({ name: p.topic, date: p.archived })).sort(byDate) };
+  }
+  const inv = ov?.inventory ?? {};
   const open = arr(inv.changes).filter((c) => c?.name && touches(c)).map((c) => c.name);
-  const archived = arr(inv.archived).filter((c) => c?.name && touches(c)).map((c) => ({ name: c.name, date: c.date ?? "" }))
-    .sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  const archived = arr(inv.archived).filter((c) => c?.name && touches(c)).map((c) => ({ name: c.name, date: c.date ?? "" })).sort(byDate);
   return { open, archived };
 }
 
-// The vision's links to capability specs that exist (linked), and the capabilities it does not link (missing).
+// The vision's links to capability specs that exist (linked), and the capabilities it does not link (missing). A
+// vision without `links` comes from a striker serve older than this mod: then nothing is known to be missing.
 export function visionSpecs(ov) {
   const caps = arr(ov?.inventory?.capabilities).map((c) => c?.path).filter(Boolean);
   const have = new Set(caps);
   const linked = arr(ov?.context?.links).filter((l) => l?.path && have.has(l.path)).map((l) => ({ title: l.title || l.path, path: l.path }));
   const seen = new Set(linked.map((l) => l.path));
-  return { linked, missing: caps.filter((p) => !seen.has(p)) };
+  const unknown = !!ov?.context && !Array.isArray(ov.context.links);
+  return { linked, missing: unknown ? [] : caps.filter((p) => !seen.has(p)) };
 }
 
 const ctxLabel = (ctx) => {
@@ -178,14 +219,19 @@ export function switchMode(place, mode) {
   return { mode, ctx: null, file: null };
 }
 
-// Where a link inside a shown file goes: a place in this repo (relative to the file's folder), or { outside } for a
-// URL or mail link. null: an anchor-only or empty link.
+// The links that may leave the Bridge for the system's opener: a web page or a mail. Nothing else does: a click in a
+// document an agent wrote must not start a program (file:, a program's own scheme).
+const OUTSIDE = /^(https?|mailto):/i;
+
+// Where a link inside a shown file goes: a place in this repo for a Markdown file (relative to the file's folder),
+// or { outside } for a web or mail link. null (the click does nothing): an anchor, an empty link, any other
+// scheme, or a repo file that is no Markdown (the Bridge reads only Markdown).
 export function linkTarget(currentFile, href, visionFile = null) {
   const h = String(href ?? "").trim();
   if (!h || h.startsWith("#")) return null;
-  if (hasScheme(h)) return { outside: h };
+  if (hasScheme(h)) return OUTSIDE.test(h) ? { outside: h } : null;
   const rel = h.replace(/[#?].*$/, "");
   if (!rel) return null;
   const target = rel.startsWith("/") ? rel.slice(1) : joinPath(dirname(normPath(currentFile ?? "")), rel);
-  return placeFor(target, visionFile);
+  return isMarkdown(normPath(target)) ? placeFor(target, visionFile) : null;
 }

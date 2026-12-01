@@ -11,8 +11,7 @@ import { stardate } from "./stardate.js";
 import { C, ROLE, STATUS, WORD, TEXT_MIN, TEXT_BODY, TOUCH } from "./palette.js";
 import { KIND, boardCoords, asker, headLine } from "./board.js";
 import { crewEntry, strikerSelf } from "./space.js";
-import { placeFor } from "./nav.js";
-import { openPlace } from "./bridge.js";
+import { openSpec } from "./bridge.js";
 
 import { FLEET_KEY, VIEW_KEY } from "./keys.js";
 export { FLEET_KEY, VIEW_KEY };
@@ -150,17 +149,14 @@ const talkToStriker = () => {
 };
 const focusLead = (address) => { showBoard(false); run("agent.focus", { terminal: address }); };
 
-// A needs_you entry: with `spec` (a repo-relative path to the document to accept) the asker's space with its Bridge
-// at that document's place (nav.js); without one, or with no space for the asker, the asker's terminal.
+// A needs_you entry: with `spec` (the path of the document to accept) the asker's space with its Bridge at that
+// document (bridge.js openSpec, which also hides the board). Without one, with no space for the asker, or with a
+// path that is no Markdown file of the asker's repo: the asker's terminal.
 function openNeed(address, n) {
-  const place = typeof n?.spec === "string" ? placeFor(n.spec) : null;
-  if (place && address) {
+  if (typeof n?.spec === "string" && address) {
     const want = parseAddress(address);
     const a = agents().find((x) => { const p = parseAddress(x.address, x.machine); return p.id === want.id && p.machine === want.machine; });
-    if (a?.space) {
-      showBoard(false);
-      if (openPlace(a.space, place)) return;
-    }
+    if (a?.space && openSpec(a.space, n.spec)) return;
   }
   focusLead(address);
 }

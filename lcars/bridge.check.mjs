@@ -7,10 +7,10 @@ import { treeLayout, columnXs, laneColor, laneState, labelWidth, fitLabel, progr
   LABEL_MAX, LABEL_MIN, LABEL_CHAR, LABEL_GAP, LABEL_TEXT, NOW_H, MAX_STEP, FUTURE_STEP } from "./tree.js";
 import { overviewRows, coordCard, changeColor, changeStatus, changeLive, planCard, READY_TEXT, interruptedText, nowTask, afterText,
   briefingLine, itemLabel, registerSummary, isMainCheckout, defaultMode, changeSpace, repoName, docHeadings, tocText, newestFirst,
-  doneSummary, defaultOpen, tocLine, barColors, firstMode, commitsLine, specList } from "./overview.js";
+  doneSummary, defaultOpen, tocLine, barColors, firstMode, commitsLine, specList, taskSteps } from "./overview.js";
 import { boardCoords, asker, headLine } from "./board.js";
 import { joinPath, dirname, normPath, placeFor, sameCtx, contextFiles, firstFile, placeFile, changedBy, visionSpecs, crumbs,
-  switchMode, linkTarget, changeCaps } from "./nav.js";
+  switchMode, linkTarget, changeCaps, repoRelative, planFile, isArchiveDate } from "./nav.js";
 import { terminalState, parseAddress, cardBottom, ruleColor } from "./addr.js";
 import { repoPathFor, spaceTerminals, repoNotice, crewLabel, crewLines, crewEntry, shortTokens, strikerSelf } from "./space.js";
 import { ROLE, TEXT_MIN, TEXT_BODY, TOUCH } from "./palette.js";
@@ -373,7 +373,7 @@ assert.deepEqual(kinds(diffBlocks(undefined, "x", undefined)), ["same:x"]);
   const ov = {
     briefing: { address: "t3", state: "idle", task: "Omega Aufgabe 5", phase: "betrieb", progress: { done: 4, total: 6 },
       note: "", updated: "2026-11-22T08:00:00Z", commits: [] },
-    context: { file: "README.md", title: "herdr-mods", lead: "My mods." },
+    context: { file: "README.md", title: "herdr-mods", lead: "My mods.", links: [] }, // a vision that links no spec
     inventory: {
       capabilities: [{ path: "openspec/specs/retro", requirements: 3 }],
       changes: [
@@ -781,6 +781,79 @@ assert.deepEqual(kinds(diffBlocks(undefined, "x", undefined)), ["same:x"]);
   assert.deepEqual(linkTarget("README.md", "mailto:x@y"), { outside: "mailto:x@y" });
   assert.equal(linkTarget("README.md", "#purpose"), null);
   assert.equal(linkTarget("README.md", ""), null);
+  // only a web page or a mail leaves for the system's opener: no file, no program's own scheme
+  assert.deepEqual(linkTarget("README.md", "HTTPS://example.com/?a=1&b=2"), { outside: "HTTPS://example.com/?a=1&b=2" });
+  for (const href of ["file:///C:/Windows/System32/calc.exe", "file://server/share/x.md", "vscode://file/x", "javascript:alert(1)", "ms-settings:"]) {
+    assert.equal(linkTarget("README.md", href), null, href);
+  }
+  // a repo file that is no Markdown is not a place (the Bridge reads only Markdown) and is not opened either
+  for (const href of ["lcars/bridge.js", "LICENSE", "./scripts/run.bat", "docs/", "../striker"]) {
+    assert.equal(linkTarget("README.md", href), null, href);
+  }
+  assert.deepEqual(linkTarget("README.md", "docs/Notes.MD"), { mode: "spec", ctx: { kind: "file", file: "docs/Notes.MD" }, file: "docs/Notes.MD" });
+
+  // repoRelative: a needs_you entry's `spec` as an agent wrote it, against its repo's folder
+  assert.equal(repoRelative("openspec/changes/c/design.md", "/srv/alpha"), "openspec/changes/c/design.md");
+  assert.equal(repoRelative("./docs/x.md", "/srv/alpha"), "docs/x.md");
+  assert.equal(repoRelative("/srv/alpha/openspec/changes/c/design.md", "/srv/alpha"), "openspec/changes/c/design.md");
+  assert.equal(repoRelative("/srv/alpha/openspec/changes/c/design.md", "/srv/alpha/"), "openspec/changes/c/design.md");
+  assert.equal(repoRelative("C:\\r\\Striker\\docs\\x.md", "c:/r/striker"), "docs/x.md");
+  assert.equal(repoRelative("/srv/alpha-other/docs/x.md", "/srv/alpha"), null); // a folder that only starts alike
+  assert.equal(repoRelative("/srv/Alpha/docs/x.md", "/srv/alpha"), null); // case counts off Windows
+  assert.equal(repoRelative("/etc/passwd.md", "/srv/alpha"), null);
+  assert.equal(repoRelative("/srv/alpha/docs/x.md", ""), null); // no repo folder known
+  assert.equal(repoRelative("../outside/x.md", "/srv/alpha"), null);
+  assert.equal(repoRelative("docs/../../x.md", "/srv/alpha"), null);
+  assert.equal(repoRelative("lcars/bridge.js", "/srv/alpha"), null);
+  assert.equal(repoRelative("https://e.com/x.md", "/srv/alpha"), null);
+  assert.equal(repoRelative("", "/srv/alpha"), null);
+  assert.equal(repoRelative(null, "/srv/alpha"), null);
+
+  // a legacy plan (docs/superpowers) has no change folder: its spec alone, its own plan file
+  const legacy = { legacy: true, spec: "docs/superpowers/specs/2026-01-01-x-design.md", plan: "docs/superpowers/plans/2026-01-01-x.md" };
+  assert.deepEqual(contextFiles(ch("x"), ov, legacy), [{ label: "SPEC", file: "docs/superpowers/specs/2026-01-01-x-design.md" }]);
+  assert.deepEqual(contextFiles(ch("x"), ov, { legacy: true, spec: "" }), []);
+  assert.equal(firstFile(ch("x"), ov, legacy), "docs/superpowers/specs/2026-01-01-x-design.md");
+  assert.equal(planFile(ch("x"), legacy), "docs/superpowers/plans/2026-01-01-x.md");
+  assert.equal(planFile(ch("x"), { legacy: true, plan: "" }), null);
+  assert.equal(planFile(ch("sat"), { spec: "openspec/changes/sat/design.md" }), "openspec/changes/sat/plan.md");
+  assert.equal(planFile(ch("new", "2026-11-20")), "openspec/changes/archive/2026-11-20-new/plan.md");
+  assert.equal(planFile({ kind: "capability", path: "room" }), null);
+
+  // CHANGED BY from /repo's plans: every archived change, not only the newest /overview lists
+  const plans = [
+    { topic: "sat", archived: "", capabilities: ["heating", "room"] },
+    { topic: "host", archived: "", capabilities: [] },
+    { topic: "ancient", archived: "2025-01-05", capabilities: ["room"] },
+    { topic: "new", archived: "2026-11-20", capabilities: ["room"] },
+    { topic: "undated", archived: "unknown", capabilities: ["room"] },
+    { topic: "oldplan", legacy: true, capabilities: ["room"] },
+  ];
+  assert.deepEqual(changedBy("room", ov, plans), { open: ["sat"],
+    archived: [{ name: "undated", date: "unknown" }, { name: "new", date: "2026-11-20" }, { name: "ancient", date: "2025-01-05" }] });
+  assert.deepEqual(changedBy("heating", ov, plans), { open: ["sat"], archived: [] });
+  assert.deepEqual(changedBy("room", ov, null), changedBy("room", ov)); // /repo not answered yet: /overview's list
+  assert.ok(isArchiveDate("2026-11-20") && !isArchiveDate("unknown") && !isArchiveDate("") && !isArchiveDate(null));
+
+  // a vision from a striker serve older than the mod has no `links`: nothing is known to be missing
+  assert.deepEqual(visionSpecs({ context: { file: "README.md" }, inventory: ov.inventory }), { linked: [], missing: [] });
+  // no vision at all: every capability is missing from it
+  assert.deepEqual(visionSpecs({ context: null, inventory: ov.inventory }).missing, ["room", "heating", "bridge/nav"]);
+  assert.deepEqual(visionSpecs({ context: { file: "README.md", links: [] }, inventory: ov.inventory }).missing, ["room", "heating", "bridge/nav"]);
+}
+
+// --- a task's steps (overview.js taskSteps) ---
+{
+  const md = (body) => taskSteps(body).map((s) => [s.done, s.md]);
+  assert.deepEqual(md("- [x] one\n- [ ] two\n  more\n- [X] three"), [[true, "- [x] one"], [false, "- [ ] two\n  more"], [true, "- [X] three"]]);
+  assert.deepEqual(md("Files: a.js\n\n1. first\n   on two lines\n2. second\n\nafter"), [[null, "1. first\n   on two lines"], [null, "2. second"]]);
+  // what a code block at the margin holds is text, not steps; the list goes on after it
+  assert.deepEqual(md("1. real\n\n```\n1. Install\n2. Run\n- [ ] not a step\n```\n\n2. also real"), [[null, "1. real"], [null, "2. also real"]]);
+  assert.deepEqual(md("~~~~md\n1. quoted\n~~~\nstill inside\n~~~~\n1. after"), [[null, "1. after"]]);
+  // an indented code block belongs to its step
+  assert.deepEqual(md("1. step\n   ```\n   1. inside\n   ```"), [[null, "1. step\n   ```\n   1. inside\n   ```"]]);
+  assert.deepEqual(md(""), []);
+  assert.deepEqual(md(null), []);
 }
 
 console.log("ok");
