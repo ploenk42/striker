@@ -113,6 +113,14 @@ started (Striker cannot even ask whether the coordinator runs), nothing is recor
 again. The id is not used up by a fault the requester did not cause. Otherwise the agent decides whether to try
 again with a new id.
 
+A status file counts however old it is: a request written on Friday is carried out on Monday. (Before, a file
+not changed for a day was no longer read.) So that this step does not carry out what lay around unseen, the
+relay looks through each machine's files older than a day once, before it first handles that machine's requests:
+a request there that the ledger does not know is recorded as
+`error älter als ein Tag, als das Relay zum ersten Mal alle Dateien las; nicht ausgeführt` ("older than a day when
+the relay first read all files; not carried out") and left alone. The ledger notes that under
+`!baseline|<machine>`.
+
 An id is at most 100 characters without `|` and without line breaks or other control characters. One that is
 not is refused once (the ledger keeps a hash of it) and quoted, cut short, in the refusal. Names an agent wrote
 (a task, a `to`) are quoted the same way when they are more than a plain name.

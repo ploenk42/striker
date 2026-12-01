@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/ploenk42/striker/striker/internal/coord"
 	"github.com/ploenk42/striker/striker/internal/dispatch"
@@ -214,6 +215,67 @@ func (rd *Reader) Read(c hc.Client, f fleet.Fleet) []File {
 
 // Read is one read of the status files without a memory of earlier ones.
 func Read(c hc.Client, f fleet.Fleet) []File { return new(Reader).Read(c, f) }
+
+// baselineKey marks in the ledger that a machine's old status files were looked through (Baseline).
+const baselineKey = "!baseline|"
+
+// baselineText is the outcome of a request Baseline found.
+const baselineText = "error älter als ein Tag, als das Relay zum ersten Mal alle Dateien las; nicht ausgeführt"
+
+// Baseline makes the step from a relay that ignored status files not changed within a day to one that counts
+// every file safe. Such an old file can hold requests that were never carried out and never recorded (serve was
+// off for more than a day back then, or the ledger was started anew). Read without a limit of age they would all
+// be carried out at once, weeks late: a coordinator started for a change nobody thinks of any more. So once per
+// machine, before its requests are first handled, every request in a file older than a day that the ledger does
+// not know is recorded as not carried out. From then on a file counts however old it is.
+//
+// It returns the machines whose requests may be handled: those marked in the ledger. A machine that does not
+// answer now is not among them; its requests wait for a later tick. The error is a failed ledger save.
+func Baseline(c hc.Client, f fleet.Fleet, l *Ledger, now time.Time) (map[string]bool, error) {
+	ready := map[string]bool{}
+	for _, m := range relayedMachines(f) {
+		if l.Has(baselineKey + m) {
+			ready[m] = true
+			continue
+		}
+		dir, ok := f.StatusDir[m]
+		if !ok {
+			continue
+		}
+		out, err := c.R.Run("exec", "--on", m, "find", dir, "-maxdepth", "1", "-type", "f", "-name", "*.json",
+			"-size", "-1024k", "-mmin", "+1440", "-printf", `%f\n`)
+		if err != nil {
+			continue
+		}
+		read := true
+		for _, n := range strings.Split(string(out), "\n") {
+			n = strings.TrimSpace(n)
+			if !strings.HasSuffix(n, ".json") || strings.ContainsAny(n, `/\`) {
+				continue
+			}
+			b, err := c.ReadFile(m, dir+"/"+n)
+			if err != nil {
+				read = false
+				break
+			}
+			file := File{Machine: m, Path: dir + "/" + n}
+			for _, r := range parseRequests(b) {
+				if r.ID != "" && !l.Has(file.Key(r.ID)) {
+					l.Put(file.Key(r.ID), Entry{At: now, Outcome: baselineText})
+				}
+			}
+		}
+		if !read {
+			continue
+		}
+		l.Put(baselineKey+m, Entry{At: now, Outcome: "baseline"})
+		if err := l.Save(); err != nil {
+			return ready, err
+		}
+		ready[m] = true
+	}
+	return ready, nil
+}
 
 // parseRequests reads "requests" of a status file body; an entry that is no
 // object is skipped.

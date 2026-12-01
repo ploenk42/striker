@@ -10,8 +10,83 @@ import (
 	"github.com/ploenk42/striker/striker/internal/hc"
 )
 
-func TestRelayTick(t *testing.T) {
+// findOld lists the status files not changed within a day (Baseline).
+const findOld = `exec --on remote1 find /var/lib/striker/status -maxdepth 1 -type f -name *.json -size -1024k -mmin +1440 -printf %f\n`
+
+// The first relay that counts every file looks through the old ones once: a request in a file older than a day
+// that the ledger does not know is recorded, not carried out. After that a file counts however old it is.
+func TestBaseline(t *testing.T) {
+	now := time.Unix(1796100000, 0)
+	f := &fakeHC{out: map[string]any{
+		findOld: "alpha.json\nlcars.json\n",
+		"file read --on remote1 /var/lib/striker/status/alpha.json": `{"requests":[
+			{"id":"c-old","do":"start-coordinator","change":"old"},{"id":"c-done","do":"start-coordinator","change":"done"}]}`,
+		"file read --on remote1 /var/lib/striker/status/lcars.json": `{"task":"idle"}`,
+	}}
 	l := newLedger(t)
+	l.Put("remote1|alpha.json|c-done", Entry{Outcome: "started remote1/t2b", Address: "remote1/t2b"})
+	ready, err := Baseline(hc.Client{R: f}, testFleet, l, now)
+	if err != nil || !ready["remote1"] || len(ready) != 1 {
+		t.Fatalf("ready %v err %v", ready, err)
+	}
+	if e := saved(t, l, "remote1|alpha.json|c-old"); e.Outcome != baselineText || e.Watch || e.Answer != "" {
+		t.Fatalf("old request %+v", e)
+	}
+	if e := saved(t, l, "remote1|alpha.json|c-done"); e.Outcome != "started remote1/t2b" {
+		t.Fatalf("a request that was carried out was touched: %+v", e)
+	}
+	// once per machine: the next time nothing is asked
+	n := len(f.callsNow())
+	if ready, err = Baseline(hc.Client{R: f}, testFleet, l, now); err != nil || !ready["remote1"] || len(f.callsNow()) != n {
+		t.Fatalf("second time: ready %v err %v calls %q", ready, err, f.callsNow()[n:])
+	}
+	// the old request is in the ledger: a tick does not carry it out
+	fl := leadFile
+	fl.Requests = []Request{{ID: "c-old", Do: "start-coordinator", Change: "old"}}
+	if keep, drop := Filter(testFleet, l, []File{fl}); len(keep)+len(drop) != 0 {
+		t.Fatalf("the old request is still handled: %+v %+v", keep, drop)
+	}
+
+	// a machine that does not answer, or a file that cannot be read: not ready, nothing marked, asked again
+	for name, out := range map[string]map[string]any{
+		"unreachable": {findOld: lost("exec")},
+		"unreadable":  {findOld: "alpha.json\n", "file read --on remote1 /var/lib/striker/status/alpha.json": lost("file", "read")},
+	} {
+		l2 := newLedger(t)
+		ready, err := Baseline(hc.Client{R: &fakeHC{out: out}}, testFleet, l2, now)
+		if err != nil || len(ready) != 0 || l2.Has(baselineKey+"remote1") {
+			t.Errorf("%s: ready %v err %v ledger %+v", name, ready, err, l2.Snapshot())
+		}
+	}
+}
+
+// A tick handles no request of a machine whose old files were not looked through yet.
+func TestTickWaitsForBaseline(t *testing.T) {
+	f := &fakeHC{out: map[string]any{
+		findOld:     lost("exec"),
+		findRemote1: found("alpha.json"),
+		"file read --on remote1 /var/lib/striker/status/alpha.json": `{"requests":[{"id":"c-rb","do":"start-coordinator","change":"rb"}]}`,
+	}}
+	h := &fakeHerdr{}
+	l := newLedger(t)
+	r := &Relay{C: hc.Client{R: f}, Herdr: h.run, Fleet: func() fleet.Fleet { return testFleet }, Briefs: t.TempDir(), L: l}
+	if err := r.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.calls) != 0 || len(l.Snapshot()) != 0 {
+		t.Fatalf("handled before the baseline: herdr %q ledger %+v", h.calls, l.Snapshot())
+	}
+}
+
+// baselined is a ledger of a relay that has looked through remote1's old files already.
+func baselined(t *testing.T) *Ledger {
+	l := newLedger(t)
+	l.Put(baselineKey+"remote1", Entry{Outcome: "baseline"})
+	return l
+}
+
+func TestRelayTick(t *testing.T) {
+	l := baselined(t)
 	l.Put("remote1|alpha--rb.json|2.3-impl-1", Entry{Outcome: "started remote1/t2c", Address: "remote1/t2c", Name: "implementer-2.3", Watch: true, Delivered: true})
 	first := "send remote1/t2c [Striker] erst"
 	refused := "send remote1/t2b [Striker] Anfrage bad abgelehnt: unbekannte Anfrage \"nope\"."
@@ -70,7 +145,7 @@ func TestRelayTick(t *testing.T) {
 
 func TestRelayRunTicksAtOnce(t *testing.T) {
 	f := &fakeHC{out: map[string]any{findRemote1: ""}}
-	r := &Relay{C: hc.Client{R: f}, Fleet: func() fleet.Fleet { return testFleet }, L: newLedger(t)}
+	r := &Relay{C: hc.Client{R: f}, Fleet: func() fleet.Fleet { return testFleet }, L: baselined(t)}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { r.Run(ctx, time.Hour); close(done) }()

@@ -158,7 +158,7 @@ review changed in fleet and relay") gives the reasons, `BUGS.md` what stays open
 | 7.9 | a result that cannot be delivered once ends its watch for good | a coordinator that is gone is told from a delivery that failed; the latter is tried again with growing pauses, for a day |
 | 7.10 | a failure of hc itself uses up the request id, and the answer is sent once without looking at the result | hc failing before anything was started: nothing recorded, tried again next tick; an answer stays in the ledger until it has arrived (an hour at most) |
 | 7.11 | two serves run two relays on one ledger; the relay starts before the port is bound | `relay.lock`, and the port first (done with Task 6's serve changes) |
-| 7.12 | a status file not changed for a day is no longer read, with its open requests | every file counts; only changed ones are read again |
+| 7.12 | a status file not changed for a day is no longer read, with its open requests | every file counts; only changed ones are read again. Once per machine the files older than a day are looked through first and their unknown requests recorded as not carried out (`Baseline`): what the old relay never saw is not started weeks late |
 | 7.13 | an hc error prints the whole command line: a failed `hc run` hands the task prompt to whoever is told | `argLine`: each argument to its first line and 80 characters; the 32,767 character limit of Windows is B11 |
 | 7.14 | the LaunchAgent's PATH names `/srv/homebrew/bin` | `/opt/homebrew/bin` |
 | 7.15 | after `Stop-ScheduledTask` serve lives on without its console; every hc and git it starts fails with 0xC0000142 | reproduced with a test serve; serve ends when the console host that started it ends (B5) |

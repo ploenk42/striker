@@ -177,7 +177,12 @@ text to its own task agent is left as it is: the coordinator decides for its tas
 **Status files are read when they change, however old they are.** The relay listed the files changed within a
 day and read each of them on every tick: a request written on Friday was never seen on Monday, and a folder
 with one file per change ever worked on cost one hc call per file every ten seconds. It now lists all plain
-files with time and size (one call per machine) and reads the ones that changed.
+files with time and size (one call per machine) and reads the ones that changed. The step itself needed a guard:
+a folder can hold requests the old relay never saw and never recorded (serve was off for more than a day, or the
+ledger was started anew), and read without a limit they would all be carried out at the first tick, a coordinator
+started for a change from weeks ago. So once per machine, before its requests are first handled, the files older
+than a day are looked through and every request the ledger does not know is recorded as not carried out
+(`Baseline`). Found while preparing to run the new serve against the real fleet, not by a reviewer.
 
 **serve ends with its task on Windows.** The scheduled task runs `conhost.exe --headless striker.exe serve`, and
 stopping the task ends only the console host. The serve left behind held its port, so a restarted task could

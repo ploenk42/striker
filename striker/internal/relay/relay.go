@@ -41,7 +41,15 @@ func (r *Relay) Tick(ctx context.Context) error {
 	if err := Briefs(r.C, f, r.Briefs, r.L, r.Logf); err != nil {
 		return err
 	}
+	// a machine's requests are handled once its old files were looked through (Baseline)
+	ready, err := Baseline(r.C, f, r.L, time.Now())
+	if err != nil {
+		return err
+	}
 	for _, file := range r.files.Read(r.C, f) {
+		if !ready[file.Machine] {
+			continue
+		}
 		for _, req := range file.Requests {
 			if ctx.Err() != nil {
 				return nil
