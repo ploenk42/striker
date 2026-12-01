@@ -85,13 +85,13 @@ func TestActStartCoordinator(t *testing.T) {
 	}
 	out := worktreeOut()
 	for k, v := range map[string]any{
-		"ls --label striker.coordinator=rb --json": `{"terminals":[]}`,
-		"label remote1/t2b striker.repo=alpha":      "",
-		"label remote1/t2b striker.coordinator=rb": "",
-		"wait remote1/t2b --timeout 90":            "",
-		"get remote1/t2b --json":                   `{"address":"remote1/t2b","status":{"state":"idle"}}`,
-		"send remote1/t2b Brief alpha rb":           "",
-		"ls --label striker.lead=alpha --json":      `{"terminals":[{"address":"kirk/t1"},{"address":"remote1/t1"}]}`,
+		"ls --label striker.coordinator=rb --json":                                          `{"terminals":[]}`,
+		"label remote1/t2b striker.repo=alpha":                                              "",
+		"label remote1/t2b striker.coordinator=rb":                                          "",
+		"wait remote1/t2b --timeout 90":                                                     "",
+		"get remote1/t2b --json":                                                            `{"address":"remote1/t2b","status":{"state":"idle"}}`,
+		"send remote1/t2b Brief alpha rb":                                                   "",
+		"ls --label striker.lead=alpha --json":                                              `{"terminals":[{"address":"kirk/t1"},{"address":"remote1/t1"}]}`,
 		"send remote1/t1 [Striker] Anfrage c-rb: Koordinator für rb läuft als remote1/t2b.": "",
 	} {
 		out[k] = v
@@ -282,7 +282,7 @@ func TestReject(t *testing.T) {
 	answer := "send remote1/t1 [Striker] Anfrage d abgelehnt: dispatch darf nur ein Koordinator anfragen."
 	f := &fakeHC{out: map[string]any{
 		"ls --label striker.lead=alpha --json": `{"terminals":[{"address":"remote1/t1"}]}`,
-		answer:                                "",
+		answer:                                 "",
 	}}
 	l := newLedger(t)
 	d := Dropped{File: leadFile, Request: Request{ID: "d", Do: "dispatch"}, Reason: "dispatch darf nur ein Koordinator anfragen"}

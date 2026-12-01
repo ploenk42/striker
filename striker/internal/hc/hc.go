@@ -104,7 +104,7 @@ type Info struct {
 	Cwd       string            `json:"cwd"`
 	CreatedMs int64             `json:"created_ms"`
 	Labels    map[string]string `json:"labels"`
-	Status  *struct {
+	Status    *struct {
 		State string `json:"state"`
 		Msg   string `json:"msg"`
 	} `json:"status"`

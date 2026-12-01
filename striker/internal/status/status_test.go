@@ -41,9 +41,9 @@ const alphaGet = `{"address":"remote1/t3","cwd":"/p/alpha","labels":{},"status":
 func TestBuildFleetRepoWithLead(t *testing.T) {
 	r := fakeRunner{
 		"ls --label striker.lead=alpha --json": alphaLs,
-		"get remote1/t3 --json":               alphaGet,
+		"get remote1/t3 --json":                alphaGet,
 		"file read --on remote1 /s/alpha.json": `{"phase":"plan"}`,
-		"ls --json":                           `{"terminals":[]}`,
+		"ls --json":                            `{"terminals":[]}`,
 	}
 	rep := Build(hc.Client{R: r}, alphaFleet(), t.TempDir(), now)
 	if rep.Updated != "2026-11-21T10:00:00Z" {
@@ -88,8 +88,8 @@ func TestBuildUnreachableMachine(t *testing.T) {
 	r := fakeRunner{
 		"ls --label striker.lead=alpha --json": errors.New("unreachable"),
 		"file read --on remote1 /s/alpha.json": errors.New("unreachable"),
-		"ls --json":                           `{"terminals":[{"address":"t5","where":"gamma / 1"}]}`,
-		"get t5 --json":                       `{"address":"t5","cwd":"/c","labels":{"striker.lead":"gamma"}}`,
+		"ls --json":                            `{"terminals":[{"address":"t5","where":"gamma / 1"}]}`,
+		"get t5 --json":                        `{"address":"t5","cwd":"/c","labels":{"striker.lead":"gamma"}}`,
 	}
 	rep := Build(hc.Client{R: r}, alphaFleet(), home, now)
 	if len(rep.Repos) != 2 {
@@ -113,9 +113,9 @@ func TestBuildStatusFileBOMAndInvalid(t *testing.T) {
 	} {
 		r := fakeRunner{
 			"ls --label striker.lead=alpha --json": alphaLs,
-			"get remote1/t3 --json":               alphaGet,
+			"get remote1/t3 --json":                alphaGet,
 			"file read --on remote1 /s/alpha.json": tc.body,
-			"ls --json":                           `{"terminals":[]}`,
+			"ls --json":                            `{"terminals":[]}`,
 		}
 		rep := Build(hc.Client{R: r}, alphaFleet(), t.TempDir(), now)
 		if string(rep.Repos[0].Status) != tc.want {
@@ -127,10 +127,10 @@ func TestBuildStatusFileBOMAndInvalid(t *testing.T) {
 func TestBuildNoDuplicateLocalLead(t *testing.T) {
 	r := fakeRunner{
 		"ls --label striker.lead=alpha --json": alphaLs,
-		"get remote1/t3 --json":               alphaGet,
+		"get remote1/t3 --json":                alphaGet,
 		"file read --on remote1 /s/alpha.json": `{}`,
-		"ls --json":                           `{"terminals":[{"address":"t9","where":"alpha / 2"}]}`,
-		"get t9 --json":                       `{"address":"t9","cwd":"/c","labels":{"striker.lead":"alpha"}}`,
+		"ls --json":                            `{"terminals":[{"address":"t9","where":"alpha / 2"}]}`,
+		"get t9 --json":                        `{"address":"t9","cwd":"/c","labels":{"striker.lead":"alpha"}}`,
 	}
 	rep := Build(hc.Client{R: r}, alphaFleet(), t.TempDir(), now)
 	if len(rep.Repos) != 1 {
@@ -141,9 +141,9 @@ func TestBuildNoDuplicateLocalLead(t *testing.T) {
 func TestBuildLeadWithNullStatus(t *testing.T) {
 	r := fakeRunner{
 		"ls --label striker.lead=alpha --json": alphaLs,
-		"get remote1/t3 --json":               `{"address":"remote1/t3","labels":{},"status":null,"status_ms":null}`,
+		"get remote1/t3 --json":                `{"address":"remote1/t3","labels":{},"status":null,"status_ms":null}`,
 		"file read --on remote1 /s/alpha.json": `{}`,
-		"ls --json":                           `{"terminals":[]}`,
+		"ls --json":                            `{"terminals":[]}`,
 	}
 	rep := Build(hc.Client{R: r}, alphaFleet(), t.TempDir(), now)
 	b, _ := json.Marshal(rep.Repos[0].Lead)
@@ -198,9 +198,9 @@ func TestCoordinatorStatusInvalid(t *testing.T) {
 func TestCoordinatorsNeverNull(t *testing.T) {
 	r := fakeRunner{
 		"ls --label striker.lead=alpha --json": alphaLs,
-		"get remote1/t3 --json":               alphaGet,
+		"get remote1/t3 --json":                alphaGet,
 		"file read --on remote1 /s/alpha.json": `{}`,
-		"ls --json":                           `{"terminals":[]}`,
+		"ls --json":                            `{"terminals":[]}`,
 	}
 	b, _ := json.Marshal(Build(hc.Client{R: r}, alphaFleet(), t.TempDir(), now).Repos[0])
 	if !strings.Contains(string(b), `"coordinators":[]`) {
@@ -212,10 +212,10 @@ func TestSpacePathFromFleet(t *testing.T) {
 	home := t.TempDir()
 	r := fakeRunner{
 		"ls --label striker.lead=alpha --json": alphaLs,
-		"get remote1/t3 --json":               alphaGet,
+		"get remote1/t3 --json":                alphaGet,
 		"file read --on remote1 /s/alpha.json": `{}`,
-		"ls --json":                           `{"terminals":[{"address":"t5","where":"herdr-mods / 1"}]}`,
-		"get t5 --json":                       `{"address":"t5","cwd":"/Users/p/herdr-mods","labels":{"striker.lead":"herdr-mods"}}`,
+		"ls --json":                            `{"terminals":[{"address":"t5","where":"herdr-mods / 1"}]}`,
+		"get t5 --json":                        `{"address":"t5","cwd":"/Users/p/herdr-mods","labels":{"striker.lead":"herdr-mods"}}`,
 	}
 	rep := Build(hc.Client{R: r}, alphaFleet(), home, now)
 	if len(rep.Repos) != 2 || rep.Repos[0].SpacePath != "/p/alpha" || rep.Repos[1].SpacePath != "/Users/p/herdr-mods" {
@@ -247,11 +247,11 @@ func TestLocalCoordinatorStatusFile(t *testing.T) {
 
 func TestCoordinatorWithoutRepoEntryKept(t *testing.T) {
 	r := fakeRunner{
-		"ls --label striker.lead=alpha --json":     alphaLs,
-		"get remote1/t3 --json":                   alphaGet,
-		"file read --on remote1 /s/alpha.json":     `{}`,
-		"ls --json":                               `{"terminals":[{"address":"remote1/t7"}]}`,
-		"get remote1/t7 --json":                   `{"address":"remote1/t7","labels":{"striker.coordinator":"x","striker.repo":"beta"},"status":{"state":"idle"}}`,
+		"ls --label striker.lead=alpha --json":   alphaLs,
+		"get remote1/t3 --json":                  alphaGet,
+		"file read --on remote1 /s/alpha.json":   `{}`,
+		"ls --json":                              `{"terminals":[{"address":"remote1/t7"}]}`,
+		"get remote1/t7 --json":                  `{"address":"remote1/t7","labels":{"striker.coordinator":"x","striker.repo":"beta"},"status":{"state":"idle"}}`,
 		"file read --on remote1 /s/beta--x.json": `{"change":"x"}`,
 	}
 	rep := Build(hc.Client{R: r}, alphaFleet(), t.TempDir(), now)
