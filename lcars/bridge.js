@@ -480,13 +480,15 @@ const OVAL = { todo: ROLE.frame, interrupted: ROLE.neutral, working: ROLE.workin
 const COLUMNS = [["working", "WORKING", ROLE.working], ["needs_you", "NEEDS YOU", ROLE.alert], ["done", "DONE", ROLE.done]];
 const short = (t) => (t.issue != null ? `#${t.issue}` : `TASK ${t.id || t.n}`);
 
-// The task's steps: its top-level "- [ ]" / "- [x]" lines, each with the indented lines under it.
+// The task's steps: its top-level "- [ ]" / "- [x]" lines, or numbered "1." lines (no tick of their own: done is
+// null), each with the indented lines under it.
 function steps(body) {
   const out = [];
   let cur = null;
   for (const line of String(body ?? "").split(/\r?\n/)) {
     const m = /^- \[( |x|X)\]/.exec(line);
     if (m) { cur = { done: m[1] !== " ", md: line }; out.push(cur); }
+    else if (/^\d+\.\s/.test(line)) { cur = { done: null, md: line }; out.push(cur); }
     else if (cur && /^\s+\S/.test(line)) cur.md += `\n${line}`;
     else if (line.trim()) cur = null;
   }
@@ -505,7 +507,7 @@ function oval(t) {
 function stepList(t) {
   const list = steps(t.body);
   if (!list.length) return div().px(12).py(6).text_size(TEXT_MIN).font_weight(700).text_color(ROLE.ink).child("NO STEPS");
-  const at = t.state === "done" ? -1 : list.findIndex((s) => !s.done);
+  const at = t.state === "done" ? -1 : list.findIndex((s) => s.done === false);
   return v_flex().w_full().px(12).pt(4).pb(8).gap(2).children(list.map((s, j) => {
     const lines = plain(s.md);
     if (j === at) lines[0] += "  ◂ NOW";
