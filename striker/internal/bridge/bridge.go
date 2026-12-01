@@ -90,6 +90,10 @@ func normTop(p string) string {
 func checkTop(r gitrepo.Repo) error {
 	out, err := r.R.Git(r.Dir, "rev-parse", "--show-toplevel")
 	if err != nil {
+		// a repo owned by another user is a repo: say why git refuses it, not "no repo"
+		if strings.Contains(err.Error(), "dubious ownership") {
+			return fmt.Errorf("git refuses %s: owned by another user (dubious ownership; safe.directory)", r.Dir)
+		}
 		return fmt.Errorf("%s is not a git worktree", r.Dir)
 	}
 	if normTop(string(out)) != normTop(r.Dir) {
