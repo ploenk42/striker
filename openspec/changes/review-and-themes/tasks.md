@@ -1,6 +1,6 @@
 # Tasks
 
-- [ ] 1 striker serve: the reports share hc's terminal listings
+- [x] 1 striker serve: the reports share hc's terminal listings
 - [ ] 2 striker serve: the Bridge's endpoints with fewer git calls
 - [ ] 3 Mod: every colour from the shown theme
 - [ ] 4 Mod: which theme is shown, a theme's layout file, the installers copy every layout

@@ -539,6 +539,10 @@ func newRelay(c hc.Client, fleetPath string) (*relay.Relay, error) {
 	}, nil
 }
 
+// reportCache is how long striker serve's reports share one answer of `hc ls` and `hc get`. The reports are rebuilt
+// every 10 to 60 s, so a few seconds add little age and save most of the hc starts.
+const reportCache = 5 * time.Second
+
 func runServe(c hc.Client, fleetPath string, args []string) int {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	addr := fs.String("addr", "127.0.0.1:7522", "listen address (loopback only)")
@@ -555,19 +559,22 @@ func runServe(c hc.Client, fleetPath string, args []string) int {
 		fmt.Fprintf(os.Stderr, "striker: serve only binds loopback addresses, not %q\n", host)
 		return 2
 	}
+	// The reports only read: they share hc's terminal listings for a few seconds instead of each starting hc once
+	// per terminal. The relay acts on what it reads and keeps the uncached client.
+	rc := hc.Client{R: hc.Cache(c.R, reportCache)}
 	build := func() status.Report {
 		f, err := fleet.Load(fleetPath)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "striker:", err)
 		}
 		uh, _ := os.UserHomeDir()
-		return status.Build(c, f, uh, time.Now())
+		return status.Build(rc, f, uh, time.Now())
 	}
 	s := serve.New(build, 20*time.Second)
 	s.Add("/crew", func() any {
 		f, _ := fleet.Load(fleetPath)
 		uh, _ := os.UserHomeDir()
-		return crew.Build(c, f, filepath.Join(uh, ".striker", "crew.json"), filepath.Join(uh, ".striker", "agents"), time.Now())
+		return crew.Build(rc, f, filepath.Join(uh, ".striker", "crew.json"), filepath.Join(uh, ".striker", "agents"), time.Now())
 	})
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
@@ -580,14 +587,14 @@ func runServe(c hc.Client, fleetPath string, args []string) int {
 	extra := func(machine, path string) repoview.Extra {
 		f, _ := fleet.Load(fleetPath) // once per request; no fleet: remote status dirs unknown, reported per coordinator
 		uh, _ := os.UserHomeDir()
-		return extraFor(c, f, uh, machine, path)
+		return extraFor(rc, f, uh, machine, path)
 	}
 	live := func(machine, path string) status.Repo {
 		f, _ := fleet.Load(fleetPath)
 		uh, _ := os.UserHomeDir()
-		return status.For(c, f, uh, machine, path)
+		return status.For(rc, f, uh, machine, path)
 	}
-	bh := bridge.Handler(bridge.NewSource(c, ghExec{hc.Exec{Bin: "gh"}}, extra, live))
+	bh := bridge.Handler(bridge.NewSource(rc, ghExec{hc.Exec{Bin: "gh"}}, extra, live))
 	srv := &http.Server{Addr: *addr, Handler: routes(port, s.Handler(), bh)}
 	go func() { <-ctx.Done(); srv.Close() }()
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
