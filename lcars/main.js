@@ -8,7 +8,8 @@ import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { spaces, agents, machines, run, props, setAgentOrder, window, openOverlay, closeOverlay, exec, home, shared, setShared, nextCommand } from "herdr";
 import * as fs from "fs/promises";
 import { board, pollFleet, pollCrew, fixStrikerPrompt, fleetCounts, showBoard, VIEW_KEY, CREW_KEY, POLL as FLEET_POLL } from "./striker.js";
-import { C, ROLE, STATUS, SPACE_COLORS, TEXT_MIN, TEXT_BODY, TOUCH } from "./palette.js";
+import { ROLE, STATUS, SPACE_COLORS, TEXT_MIN, TEXT_BODY, TOUCH, setTheme, themeFor } from "./palette.js";
+import { THEME_KEY } from "./keys.js";
 import { crewLines, crewEntry } from "./space.js";
 import { stardate } from "./stardate.js";
 import { bridge, bridgeBottom, bridgeRule, bottomCommand, checkBottom, restoreBottom, pollBridge, showBridge, pickChange,
@@ -124,13 +125,17 @@ export default class Lcars extends View {
     }
     if (part === "bridge-bottom") this.bottomBox = {};
     // key commands (keys.json, herdr-app do): lcars.overview, lcars.plan, lcars.spec (they move from the shown place:
-    // a change stays between SPEC and PLAN), lcars.terminals, lcars.coordinator, lcars.repo; the tab bar is always shown
+    // a change stays between SPEC and PLAN), lcars.terminals, lcars.coordinator, lcars.repo, lcars.theme:<name>; the
+    // tab bar is always shown
     if (part === "tabs") {
       cx.spawn(async () => {
         for (;;) {
           const c = await nextCommand();
           const pick = /^plan[:\s]+(\S+)$/.exec(String(c ?? ""));
+          const theme = /^theme[:\s]+(\S+)$/.exec(String(c ?? ""));
           if (pick) pickChange(pick[1]); // lcars.plan:<change>: PLAN of a change without a worktree
+          // lcars.theme:<name>: that theme until the app ends; a name that is no theme: the layout's own again
+          else if (theme) setShared(THEME_KEY, theme[1]);
           else if (c === "overview" || c === "plan" || c === "spec") showBridge(c);
           else if (c === "terminals") toTerminals();
           else if (c === "coordinator" || c === "repo") bottomCommand(c);
@@ -151,6 +156,8 @@ export default class Lcars extends View {
   }
 
   render() {
+    // every part draws in the shown theme: the person's pick for this session, else the one named like the layout
+    setTheme(themeFor(shared(THEME_KEY), shared("layout")));
     const part = props()?.part;
     if (part === "top") return this.top();
     if (part === "side") return this.side();
@@ -187,8 +194,8 @@ export default class Lcars extends View {
       .child(up(space?.machine ?? "this computer"));
     const arm = h_flex().w_full().h(ARM).flex_none().gap(GAP)
       .child(div().w(160).h_full().bg(ROLE.frame))
-      .child(div().w(70).h_full().bg(C.peach))
-      .child(div().flex_1().h_full().bg(C.tan))
+      .child(div().w(70).h_full().bg(ROLE.frame2))
+      .child(div().flex_1().h_full().bg(ROLE.frame3))
       .child(div().w(46).h_full().bg(ROLE.frame).rounded_tr(10).rounded_br(10));
     // the concave inner corner: black with a rounded top-left corner, over the elbow's orange
     const title = div().w_full().flex_1().bg(ROLE.frame).child(
@@ -280,20 +287,20 @@ export default class Lcars extends View {
       .child(div().text_size(TEXT_BODY).child(on ? "TERMINALS" : "STRIKER"));
   }
 
-  // the tab bar: the Bridge's pseudo-tabs OVERVIEW, PLAN and SPEC first (the shown one orange, else peach), then the
-  // space's tabs. No index numbers. While the Bridge shows, no real tab is marked active.
+  // the tab bar: the Bridge's pseudo-tabs OVERVIEW, PLAN and SPEC first (the shown one in the frame's colour, else
+  // in its second hue), then the space's tabs. No index numbers. While the Bridge shows, no real tab is marked active.
   tabs() {
     const space = spaces().find((s) => s.active);
     const view = shared(BRIDGE_KEY);
     // every tab is a TOUCH-high pill (the layout's tabs block is as high), TOUCH wide at least
     const pseudo = (mode, word) => h_flex().id(`tab-bridge-${mode}`).h(TOUCH).min_w(TOUCH).flex_none().px(18).rounded(TOUCH / 2)
-      .bg(view === mode ? ROLE.frame : C.peach).items_center().justify_center()
+      .bg(view === mode ? ROLE.frame : ROLE.frame2).items_center().justify_center()
       .text_color(ROLE.ink).text_size(TEXT_BODY).font_weight(700).cursor_pointer()
       .hover((st) => st.opacity(0.85))
       .on_click(() => showBridge(mode))
       .child(word);
     const pill = (t) => {
-      const color = t.active && !view ? ROLE.active : STATUS[t.status] ?? C.tan;
+      const color = t.active && !view ? ROLE.active : STATUS[t.status] ?? ROLE.frame3;
       return h_flex().id(`tab-${t.id}`).h(TOUCH).min_w(TOUCH).flex_none().px(18).rounded(TOUCH / 2).bg(color).items_center()
         .justify_center().text_color(ROLE.ink).text_size(TEXT_BODY).font_weight(700).cursor_pointer()
         .hover((st) => st.opacity(0.85))
@@ -316,7 +323,10 @@ export default class Lcars extends View {
 
   bottom() {
     const crew = agents();
-    const count = (s) => crew.filter((a) => a.status === s).length;
+    // counted once per draw: how many agents are in each state, and what Striker's fleet says
+    const n = { working: 0, blocked: 0, done: 0 };
+    for (const a of crew) if (Object.hasOwn(n, a.status)) n[a.status]++;
+    const fleet = fleetCounts();
     const away = machines().filter((m) => m.name).length;
     const elbow = div().id("menu").w(SIDE).h_full().flex_none().bg(ROLE.neutral).rounded_bl(40)
       .flex().items_start().justify_end().pr(10).text_color(ROLE.ink).text_size(TEXT_MIN).font_weight(700)
@@ -335,13 +345,13 @@ export default class Lcars extends View {
       .text_color(color).cursor_pointer().hover((st) => st.opacity(0.7)).on_click(click).child(text);
     const status = div().w_full().flex_1().bg(ROLE.neutral).child(
       h_flex().size_full().bg(ROLE.bg).rounded_bl(22).items_center().gap(18).pl(18).text_size(TEXT_MIN).font_weight(700)
-        .child(div().text_color(count("working") ? ROLE.working : ROLE.neutral).child(`${two(count("working"))} WORKING`))
-        .child(div().text_color(count("blocked") ? ROLE.alert : ROLE.neutral).child(`${two(count("blocked"))} NEED YOU`))
-        .child(div().text_color(count("done") ? ROLE.done : ROLE.neutral).child(`${two(count("done"))} DONE`))
-        .child(div().text_color(C.peach).child(`${two(away + 1)} MACHINES`))
+        .child(div().text_color(n.working ? ROLE.working : ROLE.neutral).child(`${two(n.working)} WORKING`))
+        .child(div().text_color(n.blocked ? ROLE.alert : ROLE.neutral).child(`${two(n.blocked)} NEED YOU`))
+        .child(div().text_color(n.done ? ROLE.done : ROLE.neutral).child(`${two(n.done)} DONE`))
+        .child(div().text_color(ROLE.frame2).child(`${two(away + 1)} MACHINES`))
         // Striker: repos whose lead needs the person; click opens the board
-        .when(!!fleetCounts(), (el) => el.child(cell("striker-status", fleetCounts().need ? ROLE.alert : ROLE.neutral,
-          `${two(fleetCounts().need)} STRIKER`, () => toBoard(true))))
+        .when(!!fleet, (el) => el.child(cell("striker-status", fleet.need ? ROLE.alert : ROLE.neutral,
+          `${two(fleet.need)} STRIKER`, () => toBoard(true))))
         // Shepherdr: what waits on the human (needs an answer, or is ready to merge); click opens it. Quiet when it is not running
         .when(!!this.shep, (el) => el.child(cell("shepherdr-status",
           this.shep.need ? ROLE.alert : this.shep.ready ? ROLE.done : ROLE.neutral,
@@ -351,8 +361,8 @@ export default class Lcars extends View {
           () => run("app.palette"))));
     const arm = h_flex().w_full().h(16).flex_none().gap(GAP)
       .child(div().w(120).h_full().bg(ROLE.neutral))
-      .child(div().flex_1().h_full().bg(C.tan))
-      .child(div().w(90).h_full().bg(C.peach))
+      .child(div().flex_1().h_full().bg(ROLE.frame3))
+      .child(div().w(90).h_full().bg(ROLE.frame2))
       .child(div().w(46).h_full().bg(ROLE.frame).rounded_tr(8).rounded_br(8));
     return h_flex().id("bottom").size_full().bg(ROLE.bg).on_mouse_down("right", onRight(globalMenu))
       .child(elbow)

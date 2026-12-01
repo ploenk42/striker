@@ -1,4 +1,4 @@
-# Windows: junction each mod into Herdr's mods/, copy the LCARS layout, build Striker and start it at logon.
+# Windows: junction each mod into Herdr's mods/, copy the layouts, build Striker and start it at logon.
 $ErrorActionPreference = 'Stop'
 $repo = $PSScriptRoot
 $herdr = if ($env:HERDR_APP_HOME) { $env:HERDR_APP_HOME } else { Join-Path $env:USERPROFILE '.config\herdr-app' }
@@ -15,8 +15,11 @@ foreach ($mod in 'lcars', 'blueprint') {
     New-Item -ItemType Junction -Path $target -Target $source | Out-Null
     Write-Host "linked $target -> $source"
 }
-Copy-Item (Join-Path $repo 'layouts\lcars.json') (Join-Path $herdr 'layouts\lcars.json') -Force
-Write-Host 'copied layouts\lcars.json'
+# every layout of the repo: the LCARS one, and one per further theme (lcars/themes, written by lcars/theme-layout.mjs)
+foreach ($layout in Get-ChildItem (Join-Path $repo 'layouts') -Filter '*.json') {
+    Copy-Item $layout.FullName (Join-Path $herdr "layouts\$($layout.Name)") -Force
+    Write-Host "copied layouts\$($layout.Name)"
+}
 
 # a shell opened before Go was installed lacks it in PATH: try Go's default location
 $goDefault = Join-Path $env:ProgramFiles 'Go\bin'

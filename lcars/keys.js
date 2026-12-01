@@ -4,3 +4,5 @@
 
 export const FLEET_KEY = "striker.fleet";
 export const VIEW_KEY = "striker.view"; // "board" while the board is shown, else terminals
+// the theme the person picked for this session (`lcars.theme:<name>`); unset: the theme named like the shown layout
+export const THEME_KEY = "lcars.theme";

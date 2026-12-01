@@ -2,15 +2,17 @@
 // When Striker is restarted his terminal changes, and Herdr drops a block whose terminal is gone; the sidebar then
 // points the block at the new terminal, or puts it back under the board (withPromptTerminal, applied with
 // layout.set). No gpui imports, so node can check it: bridge.check.mjs.
+import { ROLE } from "./palette.js";
 
 export const PROMPT_ID = "striker-prompt";
 export const BOARD_ID = "striker-board"; // the column that holds the board and, below it, the prompt
 
-// the block as layouts/lcars.json has it: 300 px (about 12 rows at font 14), so Claude's status, a prompt of a few
-// lines and its footer fit; at 160 px Claude got 7 rows and showed one line of the prompt
+// the block as the theme's layout has it (layouts/<theme>.json, themes/layout.js): 300 px (about 12 rows at font
+// 14), so Claude's status, a prompt of a few lines and its footer fit; at 160 px Claude got 7 rows and showed one
+// line of the prompt. Its colours are the shown theme's.
 export const promptBlock = (address) => ({
   id: PROMPT_ID, type: "block", content: { terminal: address }, size: { px: 300 }, min: 300,
-  background: "#000000", border: { width: 2, color: "#ff9900" }, radius: 10, padding: 4,
+  background: ROLE.bg, border: { width: 2, color: ROLE.active }, radius: 10, padding: 4,
 });
 
 const hasPrompt = (node) => !!node && typeof node === "object" &&

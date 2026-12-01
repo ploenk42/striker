@@ -89,12 +89,13 @@ export function coordCard(change, items = []) {
 }
 
 // A change's oval: blue only while someone is on it, gold when ready to archive, INTERRUPTED and blocked neutral
-// (alert only when it needs the person); planned is an outline (null).
-const STATUS_COLOR = { needs_you: ROLE.alert, done: ROLE.done, ready: ROLE.done, working: ROLE.working,
-  interrupted: ROLE.neutral, blocked: ROLE.neutral, planned: null };
+// (alert only when it needs the person); planned is an outline (null). The roles by name: the colour is the shown
+// theme's when it is asked for.
+const STATUS_ROLE = { needs_you: "alert", done: "done", ready: "done", working: "working",
+  interrupted: "neutral", blocked: "neutral", planned: null };
 export function changeColor(change) {
-  const c = STATUS_COLOR[changeStatus(change)];
-  return c === undefined ? ROLE.neutral : c;
+  const role = STATUS_ROLE[changeStatus(change)];
+  return role === null ? null : ROLE[role ?? "neutral"];
 }
 
 // A PLAN task's card: every task has one on its row. WORKING and NEEDS YOU as the agent reports; INTERRUPTED (the

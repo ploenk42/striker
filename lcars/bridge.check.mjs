@@ -13,7 +13,9 @@ import { joinPath, dirname, normPath, placeFor, sameCtx, contextFiles, firstFile
   switchMode, linkTarget, changeCaps, repoRelative, planFile, isArchiveDate } from "./nav.js";
 import { terminalState, parseAddress, cardBottom, ruleColor } from "./addr.js";
 import { repoPathFor, spaceTerminals, repoNotice, crewLabel, crewLines, crewEntry, shortTokens, strikerSelf } from "./space.js";
-import { ROLE, TEXT_MIN, TEXT_BODY, TOUCH } from "./palette.js";
+import { ROLE, STATUS, SPACE_COLORS, TEXT_MIN, TEXT_BODY, TOUCH, themeFor, setTheme, themeName, alpha } from "./palette.js";
+import { THEMES, DEFAULT_THEME, ROLES } from "./themes/index.js";
+import { themeLayout, layoutText, herdrColors } from "./themes/layout.js";
 import { withPromptTerminal, promptBlock } from "./prompt.js";
 import { crossing } from "./tree.js";
 import { stardate } from "./stardate.js";
@@ -366,6 +368,105 @@ assert.deepEqual(kinds(diffBlocks(undefined, "x", undefined)), ["same:x"]);
   assert.equal(withPromptTerminal(back, "t16"), null);
   assert.equal(withPromptTerminal(tree, ""), null);
   assert.equal(withPromptTerminal(null, "t14"), null);
+}
+
+// --- themes (palette.js, themes/) ---
+{
+  const HEX = /^#[0-9a-f]{6}$/;
+  // every theme gives every role as #rrggbb (the Bridge adds an alpha byte), its space colours, and no role the
+  // frame does not know
+  for (const [name, t] of Object.entries(THEMES)) {
+    assert.deepEqual(Object.keys(t.role).sort(), [...ROLES].sort(), `theme ${name}: its roles`);
+    for (const [k, v] of Object.entries(t.role)) assert.match(v, HEX, `theme ${name}: role ${k}`);
+    assert.ok(Array.isArray(t.spaces) && t.spaces.length > 0 && t.spaces.every((c) => HEX.test(c)), `theme ${name}: spaces`);
+    for (const [k, v] of Object.entries(t.herdr ?? {})) assert.match(v, /^#[0-9a-f]{6}([0-9a-f]{2})?$/, `theme ${name}: herdr.${k}`);
+  }
+  assert.ok(Object.hasOwn(THEMES, DEFAULT_THEME));
+  assert.equal(themeName(), DEFAULT_THEME);
+
+  // which theme a window shows: the person's pick, else the one named like the layout, else the default
+  assert.equal(themeFor(null, "lcars"), "lcars");
+  assert.equal(themeFor(undefined, undefined), DEFAULT_THEME);
+  assert.equal(themeFor("nope", "lcars-copy"), DEFAULT_THEME);
+  assert.equal(themeFor("constructor", "toString"), DEFAULT_THEME); // no name out of Object.prototype
+  assert.equal(themeFor({ name: "lcars" }, 7), DEFAULT_THEME);
+
+  // switching: the live objects follow, and with them everything that asks for a colour while it draws
+  const lcarsRole = { ...ROLE };
+  THEMES.checktheme = { role: Object.fromEntries(ROLES.map((k, i) => [k, `#0000${10 + i}`])), spaces: ["#111111"] };
+  THEMES.half = { role: { alert: "#123456" }, spaces: [] };
+  try {
+    assert.equal(themeFor("checktheme", "lcars"), "checktheme"); // the pick wins over the layout's
+    assert.equal(themeFor(null, "checktheme"), "checktheme"); // a layout named like a theme shows it
+    assert.equal(setTheme("checktheme"), true);
+    assert.equal(setTheme("checktheme"), false); // already shown: nothing to do
+    assert.equal(themeName(), "checktheme");
+    const t = THEMES.checktheme.role;
+    assert.deepEqual({ ...ROLE }, t);
+    assert.deepEqual({ ...STATUS }, { working: t.working, blocked: t.alert, done: t.done, idle: t.idle });
+    assert.deepEqual([...SPACE_COLORS], ["#111111"]);
+    assert.equal(changeColor({ state: "needs_you" }), t.alert);
+    assert.equal(changeColor({ state: "planned" }), null); // an outline has no colour in any theme
+    assert.equal(laneColor({ index: 1, plan: "r" }, new Map([["r", "ready"]])), t.done);
+    assert.equal(laneColor({ index: 1, plan: "x" }, new Map()), t.neutral);
+    assert.equal(laneColor({ index: 0 }, new Map()), t.frame);
+    assert.equal(planCard({ state: "working" }).color, t.working);
+    assert.equal(ruleColor(null), t.section);
+    assert.equal(boardCoords({ coordinators: [{ change: "c", address: "t1", state: "blocked" }] }, new Map())[0].color, t.alert);
+    assert.deepEqual(barColors(1, 3), [t.working, t.active, t.track]);
+    assert.equal(promptBlock("t1").border.color, t.active);
+    assert.equal(promptBlock("t1").background, t.bg);
+    assert.equal(alpha(ROLE.ink, 0.2), `${t.ink}33`);
+    // the tree's strokes and marks carry the theme's colours, not ones kept from when the file was loaded
+    const tree = treeLayout({ cols: 2, now: 1, lanes: [{ index: 0 }], nodes: [], edges: [] }, { width: 400, height: 100 });
+    assert.ok(tree.strokes.every((s) => s.color === t.frame));
+    // a theme that leaves a role or its space colours out falls back to the default theme's
+    assert.equal(setTheme("half"), true);
+    assert.equal(ROLE.alert, "#123456");
+    assert.equal(ROLE.frame, lcarsRole.frame);
+    assert.deepEqual(Object.keys(ROLE).sort(), [...ROLES].sort());
+    assert.deepEqual([...SPACE_COLORS], THEMES[DEFAULT_THEME].spaces);
+    assert.equal(setTheme("no such theme"), true); // an unknown name: the default
+    assert.equal(themeName(), DEFAULT_THEME);
+  } finally {
+    delete THEMES.checktheme;
+    delete THEMES.half;
+    setTheme(DEFAULT_THEME);
+  }
+  assert.deepEqual({ ...ROLE }, lcarsRole);
+  assert.equal(alpha("#102030", 1), "#102030");
+  assert.equal(alpha("#102030", 0.6), "#10203099");
+  assert.equal(alpha("#102030", 0), "#10203000");
+
+  // The LCARS layout file is what the LCARS theme makes of it: change a colour in the theme and
+  // `node lcars/theme-layout.mjs lcars` writes it into the file (Herdr draws terminals and panes from the file).
+  const file = readFileSync(new URL("../layouts/lcars.json", import.meta.url), "utf8");
+  const base = JSON.parse(file);
+  assert.equal(layoutText(themeLayout(base, THEMES.lcars)), file);
+  // another theme changes every colour the layout names and nothing else: the same blocks, in the same order
+  const other = { role: Object.fromEntries(ROLES.map((k, i) => [k, `#00ff${10 + i}`])), spaces: ["#111111"],
+    herdr: { ansi1: "#aa0000" }, fonts: { ui: "Other Sans" } };
+  const made = themeLayout(base, other);
+  assert.equal(JSON.stringify(base), JSON.stringify(JSON.parse(file))); // the base is left alone
+  assert.equal(made.colors.accent, other.role.frame);
+  assert.equal(made.colors.blocked, other.role.alert);
+  assert.equal(made.colors.hover, `${other.role.frame}22`);
+  assert.equal(made.colors.ansi1, "#aa0000");
+  assert.equal(made.colors.ansi2, base.colors.ansi2); // what the theme does not name stays LCARS's
+  assert.equal(made.ui_font, "Other Sans");
+  assert.equal(made.font, base.font);
+  assert.equal(made.background, other.role.bg);
+  assert.deepEqual(Object.keys(made), Object.keys(base));
+  assert.deepEqual(Object.keys(made.colors), Object.keys(base.colors));
+  // with every colour blanked and the font put back, the two layouts are the same text
+  const blank = (n) => JSON.stringify(n, (k, v) => (typeof v === "string" && /^#[0-9a-f]{6,8}$/.test(v) ? "#" : v));
+  assert.equal(blank({ ...made, ui_font: base.ui_font }), blank(base));
+  const pane = made.children[1].children[1].children[1].children[0].content.pane;
+  assert.deepEqual([pane.background, pane.border.color, pane.focus.color], [other.role.bg, other.role.neutral, other.role.active]);
+  const prompt = made.children[1].children[1].children[1].children[1].children[1];
+  assert.deepEqual([prompt.id, prompt.background, prompt.border.color], ["striker-prompt", other.role.bg, other.role.active]);
+  // every colour the layout's `colors` names is one the theme gives: a role, or its own `herdr` entry
+  assert.deepEqual(Object.keys(base.colors).filter((k) => typeof herdrColors(THEMES.lcars)[k] !== "string"), []);
 }
 
 // --- the OVERVIEW (overview.js) ---

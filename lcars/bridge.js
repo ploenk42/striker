@@ -13,7 +13,7 @@
 import { div, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
 import { agents, exec, layout, panes, run, settings, setShared, shared, spaces, terminals, window as hostWindow } from "herdr";
-import { ROLE, TEXT_MIN, TEXT_BODY, TOUCH } from "./palette.js";
+import { ROLE, TEXT_MIN, TEXT_BODY, TOUCH, alpha } from "./palette.js";
 import { VIEW_KEY, FLEET_KEY } from "./keys.js";
 import { diffBlocks } from "./blocks.js";
 import { treeLayout, DOTS, LABEL_H, LABEL_TEXT, NOW_H } from "./tree.js";
@@ -64,7 +64,7 @@ const ROW = 60; // a closed task row (≥ TOUCH; its card holds a title, a statu
 const ROW_OV = 64; // a closed OVERVIEW row: its card holds three lines and the tick bar
 const ARM_OV = 84; // OVERVIEW: the arm carries the repo name, the briefing line and the last commits; the column headings match it
 const LEFT = "52%"; // the elbow's share of the width, arm included
-const LINE_IN = `${ROLE.ink}33`; // row lines inside the elbow: ink at 20 % over the frame
+const lineIn = () => alpha(ROLE.ink, 0.2); // row lines inside the elbow: ink at 20 % over the frame
 const SPEC_W = 330; // SPEC mode: the width of the elbow's vertical part (files, headings, cross links)
 
 const up = (s) => String(s ?? "").toUpperCase();
@@ -537,16 +537,18 @@ export function bottomCommand(c) {
 
 // --- drawing ---------------------------------------------------------------------------------------
 
-// an open task's oval is the row's own orange, so only its ink outline shows
-const OVAL = { todo: ROLE.frame, interrupted: ROLE.neutral, working: ROLE.working, needs_you: ROLE.alert, done: ROLE.done };
-const COLUMNS = [["working", "WORKING", ROLE.working], ["needs_you", "NEEDS YOU", ROLE.alert], ["done", "DONE", ROLE.done]];
+// Roles by name (the colour is the shown theme's when it is drawn). An open task's oval is the row's own frame
+// colour, so only its ink outline shows.
+const OVAL = { todo: "frame", interrupted: "neutral", working: "working", needs_you: "alert", done: "done" };
+// the status columns: a task's or change's state, the heading's word and its role
+const COLUMNS = [["working", "WORKING", "working"], ["needs_you", "NEEDS YOU", "alert"], ["done", "DONE", "done"]];
 const short = (t) => (t.issue != null ? `#${t.issue}` : `TASK ${t.id || t.n}`);
 
 // the task the person is most likely on: working, else waiting on them, else interrupted, else the first not started
 const current = (tasks) => nowTask(tasks)?.n ?? null;
 
 function oval(t) {
-  return div().w(24).h(14).flex_none().rounded(7).bg(OVAL[t.state] ?? ROLE.frame).border(t.state === "todo" || !OVAL[t.state] ? 2 : 1)
+  return div().w(24).h(14).flex_none().rounded(7).bg(ROLE[OVAL[t.state] ?? "frame"]).border(t.state === "todo" || !OVAL[t.state] ? 2 : 1)
     .border_color(ROLE.ink)
     .when(t.state === "needs_you", (el) => el.loop("opacity", { from: 0.4, to: 1, period: 700 }));
 }
@@ -641,15 +643,15 @@ function row(t, openN, live, readOnly = false, cols = true) {
 // rows are separated by 2 px lines: darker orange inside the elbow, dark gray under the columns
 const line = (i, cols = true) => cols
   ? h_flex().id(`bridge-line-${i}`).w_full().h(2).flex_none()
-    .child(elbowCell(div().flex_1().h_full().bg(ROLE.frame).child(div().size_full().bg(LINE_IN))))
+    .child(elbowCell(div().flex_1().h_full().bg(ROLE.frame).child(div().size_full().bg(lineIn()))))
     .child(div().w(GAP).flex_none())
     .child(div().flex_1().h_full().bg(ROLE.track))
   : h_flex().id(`bridge-line-${i}`).w_full().h(2).flex_none()
-    .child(fullCell(div().flex_1().h_full().bg(ROLE.frame).child(div().size_full().bg(LINE_IN))));
+    .child(fullCell(div().flex_1().h_full().bg(ROLE.frame).child(div().size_full().bg(lineIn()))));
 
 // the three square column headings
-const columnHeads = () => h_flex().flex_1().min_w(0).h_full().gap(GAP).children(COLUMNS.map(([st, word, color]) =>
-  div().id(`bridge-col-${st}`).flex_1().min_w(0).h_full().bg(color).flex().items_end().justify_end().px(10).pb(4)
+const columnHeads = () => h_flex().flex_1().min_w(0).h_full().gap(GAP).children(COLUMNS.map(([st, word, role]) =>
+  div().id(`bridge-col-${st}`).flex_1().min_w(0).h_full().bg(ROLE[role]).flex().items_end().justify_end().px(10).pb(4)
     .text_color(ROLE.ink).text_size(HEAD).font_weight(700).child(word)));
 
 // the elbow's arm with a title (breadcrumbs) and its pills, and on the right the three square column headings (or
@@ -764,7 +766,7 @@ const secRow = (id, word) => div().id(id).w_full().flex_none().bg(ROLE.frame).px
 // a cross link: "→ LABEL" on the elbow, pressable; dim (archived), warn (not in the vision: red mark), a pill
 function linkRow(id, x) {
   const el = h_flex().id(id).w_full().h(TOUCH).flex_none().gap(6).items_center().pl(12).pr(4).bg(ROLE.frame)
-    .text_color(x.dim ? `${ROLE.ink}99` : ROLE.ink)
+    .text_color(x.dim ? alpha(ROLE.ink, 0.6) : ROLE.ink)
     .when(!!x.warn, (e) => e.child(div().w(10).h(10).flex_none().rounded(5).bg(ROLE.alert)))
     .child(div().flex_1().min_w(0).truncate().text_size(TEXT_BODY).font_weight(700).child(up(`${x.note ? "" : "→ "}${x.label}`)))
     .when(!!x.meta, (e) => e.child(div().flex_none().text_size(TEXT_MIN).child(up(x.meta))))
@@ -797,7 +799,7 @@ function headRow(h, i, on, onClick, indent = false) {
 }
 
 const headLine = (i) => div().id(`bridge-headline-${i}`).w_full().h(2).flex_none().bg(ROLE.frame)
-  .child(div().size_full().bg(LINE_IN));
+  .child(div().size_full().bg(lineIn()));
 
 // The document /doc read for `file` in this place: { mine (the answer), doc (its data), parts, heads, a, r }.
 function docFor(w, file) {
@@ -1195,7 +1197,7 @@ function ovRow(i, { open, onToggle, oval, label, extra = null, body = null, card
 const ovBody = (i, kids) => v_flex().id(`bridge-ov-body-${i}`).w_full().px(12).pt(4).pb(8).gap(2).text_color(ROLE.ink).children(kids);
 const ovLine = (id, text, { now = false, dim = false, size = TEXT_BODY } = {}) => div().id(id).w_full().px(6).py(1).text_size(size)
   .when(now, (el) => el.bg(ROLE.bg).text_color(ROLE.active).font_weight(700).rounded(4))
-  .when(dim && !now, (el) => el.text_color(`${ROLE.ink}99`))
+  .when(dim && !now, (el) => el.text_color(alpha(ROLE.ink, 0.6)))
   .child(text);
 
 // an open change: its table of contents (proposal/design headings), then its tasks with ticks and ◂ NOW
@@ -1332,7 +1334,6 @@ export function bridgeRule(_now) {
 // Herdr's zoom scales element px but not path geometry nor on_size_change sizes (as blueprint found): the tree
 // is laid out in layout px and its paths scaled by the zoom.
 const zoomOf = () => { const z = Number(settings()?.zoom); return z > 0 ? z : 1; };
-const alpha = (color, a) => (a >= 1 ? color : `${color}${Math.round(a * 255).toString(16).padStart(2, "0")}`);
 
 function circle(b, x, y, r) {
   return b.move_to(x + r, y).arc_to(r, r, 0, false, true, x - r, y).arc_to(r, r, 0, false, true, x + r, y).close();

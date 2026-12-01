@@ -8,7 +8,7 @@ import { agents, terminals, panes, run, shared, setShared, spaces, layout, check
 import { parseAddress } from "./addr.js";
 import { withPromptTerminal } from "./prompt.js";
 import { stardate } from "./stardate.js";
-import { C, ROLE, STATUS, WORD, TEXT_MIN, TEXT_BODY, TOUCH } from "./palette.js";
+import { ROLE, STATUS, WORD, TEXT_MIN, TEXT_BODY, TOUCH } from "./palette.js";
 import { KIND, boardCoords, asker, headLine } from "./board.js";
 import { crewEntry, strikerSelf } from "./space.js";
 import { openSpec } from "./bridge.js";
@@ -186,7 +186,7 @@ function slab(id, color, text, h, extra) {
 function phaseRow(id, phase) {
   const at = PHASES.findIndex(([p]) => p === phase);
   return h_flex().w_full().h(24).flex_none().gap(GAP).children(PHASES.map(([p, word], i) => {
-    const color = i === at ? ROLE.active : at >= 0 && i < at ? C.tan : ROLE.track;
+    const color = i === at ? ROLE.active : at >= 0 && i < at ? ROLE.frame3 : ROLE.track;
     return div().id(`${id}-phase-${p}`).flex_1().h_full().bg(color).flex().items_center().justify_center()
       .text_size(TEXT_MIN).font_weight(700).text_color(i === at || (at >= 0 && i < at) ? ROLE.ink : ROLE.neutral).child(word);
   }));
@@ -299,7 +299,7 @@ export function board(now) {
       .px(14).pb(4).text_color(ROLE.ink).font_weight(700)
       .child(div().text_size(TEXT_MIN).child(scanText(f, now)))
       .child(div().text_size(30).child("STRIKER · FLEET OPERATIONS")))
-    .child(slab("striker-talk", C.tan, "talk to striker", 56, (e) => press(e.w(150).ml(12).rounded(28).pr(28), talkToStriker)))
+    .child(slab("striker-talk", ROLE.frame3, "talk to striker", 56, (e) => press(e.w(150).ml(12).rounded(28).pr(28), talkToStriker)))
     .child(slab("striker-terminals", ROLE.neutral, "terminals", 56, (e) => press(e.w(130).rounded(28).pr(28), () => showBoard(false))
       .hover((s) => s.bg(ROLE.hover))));
 

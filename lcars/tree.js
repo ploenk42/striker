@@ -30,9 +30,10 @@ export const FUTURE = 0.45; // future parts' opacity
 
 // legacy plan states (merged, active) and OpenSpec change states; needs_you is a coordinator asking the person,
 // so only it is alert; "in progress" is blue only while someone is on it (laneState), "ready" (every task ticked,
-// not archived) is gold, an interrupted change (started, nobody on it) neutral
-const LANE_COLOR = { merged: ROLE.done, done: ROLE.done, ready: ROLE.done, active: ROLE.working, "in progress": ROLE.working,
-  needs_you: ROLE.alert, interrupted: ROLE.neutral, blocked: ROLE.neutral, planned: ROLE.neutral };
+// not archived) is gold, an interrupted change (started, nobody on it) neutral. The roles by name: the colour is
+// the shown theme's when it is asked for.
+const LANE_ROLE = { merged: "done", done: "done", ready: "done", active: "working", "in progress": "working",
+  needs_you: "alert", interrupted: "neutral", blocked: "neutral", planned: "neutral" };
 const up = (s) => String(s ?? "").toUpperCase();
 
 // A plan's lane state. A legacy plan (docs/superpowers: active, merged, blocked, planned) keeps its own; an
@@ -68,7 +69,7 @@ export function progressText(plan) {
 
 export function laneColor(lane, states) {
   if (!lane || lane.index === 0) return ROLE.frame;
-  return LANE_COLOR[states.get(lane.plan)] ?? ROLE.neutral;
+  return ROLE[LANE_ROLE[states.get(lane.plan)] ?? "neutral"];
 }
 
 export function treeLayout(graph, { width, height, plans = [], topic = null }) {
