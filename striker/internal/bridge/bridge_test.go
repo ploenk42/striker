@@ -22,6 +22,7 @@ type fake struct {
 	branch     string
 	doc        Doc
 	docs       map[string]string
+	docCalls   int
 	parts      overview.Parts
 	partsCalls int
 	live       status.Repo
@@ -46,6 +47,7 @@ func (f *fake) Live(machine, path string) status.Repo {
 func (f *fake) Branch(machine, path string) (string, error) { return f.branch, nil }
 
 func (f *fake) Doc(machine, path, rel string) (Doc, error) {
+	f.docCalls++
 	if t, ok := f.docs[rel]; ok {
 		return Doc{Text: t}, nil
 	}
@@ -84,6 +86,31 @@ func TestSpaceWithPlan(t *testing.T) {
 	h, _ := m["spec_headings"].([]any)
 	if len(h) == 0 {
 		t.Fatalf("no headings: %v", m)
+	}
+}
+
+// The spec's headings are read with the first /space and then once per repoTTL, not with every /space.
+func TestSpaceReadsSpecHeadingsOncePerRepoTTL(t *testing.T) {
+	f := &fake{branch: "feat", docs: map[string]string{"s.md": "# T\n\n## Alpha\n"},
+		view: repoview.View{Plans: []repoview.PlanView{{Topic: "x", Branch: "feat", Spec: "s.md"}}}}
+	now := time.Unix(1000, 0)
+	h := newHandlerBG(f, func() time.Time { return now }, func(g func()) { g() })
+	heads := func() []any {
+		_, m := get(t, h, "/space?machine=&path=/r")
+		hs, _ := m["spec_headings"].([]any)
+		return hs
+	}
+	if hs := heads(); len(hs) != 1 || hs[0] != "Alpha" {
+		t.Fatalf("headings = %v", hs)
+	}
+	f.docs["s.md"] = "# T\n\n## Alpha\n\n## Beta\n"
+	now = now.Add(spaceTTL + time.Second) // /space is rebuilt, the headings are still fresh
+	if hs := heads(); len(hs) != 1 || f.docCalls != 1 {
+		t.Fatalf("within repoTTL: headings %v, doc calls %d", hs, f.docCalls)
+	}
+	now = now.Add(repoTTL)
+	if hs := heads(); len(hs) != 2 || f.docCalls != 2 {
+		t.Fatalf("after repoTTL: headings %v, doc calls %d", hs, f.docCalls)
 	}
 }
 

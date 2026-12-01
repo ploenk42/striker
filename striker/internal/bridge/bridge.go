@@ -60,6 +60,8 @@ type real struct {
 	// live gives the repo's lead, its status file and the coordinators
 	// (nil: none).
 	live func(machine, path string) status.Repo
+	// memo keeps the answers that hold for a while (nil: every call asks git).
+	memo *memo
 }
 
 // NewSource reads from git (locally or through hc) and GitHub; extra and
@@ -67,7 +69,63 @@ type real struct {
 // files know about the repo.
 func NewSource(h hc.Client, gh issues.GH, extra func(machine, path string) repoview.Extra,
 	live func(machine, path string) status.Repo) Source {
-	return real{h: h, gh: gh, extra: extra, live: live}
+	return real{h: h, gh: gh, extra: extra, live: live, memo: newMemo(time.Now)}
+}
+
+// memo keeps for memoTTL what hardly changes about a worktree and costs a git
+// call each time (through hc on another machine): that a path is a worktree's
+// top, where its main checkout is, and that a file is tracked. The Bridge asks
+// /space, /overview and /doc every 10 s; without the memo each ask repeats
+// these checks. Only positive answers are kept, so a repaired repo or a newly
+// tracked file shows at the next ask.
+type memo struct {
+	now func() time.Time
+	mu  sync.Mutex
+	m   map[string]memoEntry
+}
+
+type memoEntry struct {
+	at time.Time
+	v  string
+}
+
+const (
+	memoTTL = repoTTL
+	memoMax = 1024 // entries; beyond it the out-of-date ones are dropped
+)
+
+func newMemo(now func() time.Time) *memo { return &memo{now: now, m: map[string]memoEntry{}} }
+
+func memoKey(parts ...string) string { return strings.Join(parts, "\x00") }
+
+func (m *memo) get(k string) (string, bool) {
+	if m == nil {
+		return "", false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e, ok := m.m[k]
+	if !ok || m.now().Sub(e.at) >= memoTTL {
+		return "", false
+	}
+	return e.v, true
+}
+
+func (m *memo) put(k, v string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := m.now()
+	if len(m.m) >= memoMax {
+		for old, e := range m.m {
+			if now.Sub(e.at) >= memoTTL {
+				delete(m.m, old)
+			}
+		}
+	}
+	m.m[k] = memoEntry{now, v}
 }
 
 func (s real) repo(machine, path string) gitrepo.Repo {
@@ -114,29 +172,76 @@ func checkTop(r gitrepo.Repo) error {
 	return nil
 }
 
+// top is checkTop, asked of git at most once per memoTTL for a path that passed.
+func (s real) top(machine string, r gitrepo.Repo) error {
+	k := memoKey("top", machine, r.Dir)
+	if _, ok := s.memo.get(k); ok {
+		return nil
+	}
+	if err := checkTop(r); err != nil {
+		return err
+	}
+	s.memo.put(k, "")
+	return nil
+}
+
 // mainPath is the main checkout of the worktree r (its git common dir
 // without /.git), so a worktree space finds the repo's fleet entry and lead;
 // path itself when that cannot be told.
 func mainPath(r gitrepo.Repo) string {
+	m, _ := mainPathOf(r)
+	return m
+}
+
+// mainPathOf is mainPath, with whether git answered (a failed ask is not kept).
+func mainPathOf(r gitrepo.Repo) (string, bool) {
 	out, err := r.R.Git(r.Dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
-		return r.Dir
+		return r.Dir, false
 	}
 	common := strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(string(out)), `\`, "/"), "/")
 	if m, ok := strings.CutSuffix(common, "/.git"); ok && m != "" {
+		return m, true
+	}
+	return r.Dir, true
+}
+
+// main is mainPath, asked of git at most once per memoTTL.
+func (s real) main(machine string, r gitrepo.Repo) string {
+	k := memoKey("main", machine, r.Dir)
+	if m, ok := s.memo.get(k); ok {
 		return m
 	}
-	return r.Dir
+	m, ok := mainPathOf(r)
+	if ok {
+		s.memo.put(k, m)
+	}
+	return m
+}
+
+// tracked reports an error unless rel is a tracked file of r, so /doc reads
+// nothing git does not know; asked of git at most once per memoTTL for a file
+// that passed.
+func (s real) tracked(machine string, r gitrepo.Repo, rel string) error {
+	k := memoKey("tracked", machine, r.Dir, rel)
+	if _, ok := s.memo.get(k); ok {
+		return nil
+	}
+	if _, err := r.R.Git(r.Dir, "ls-files", "--error-unmatch", "--", rel); err != nil {
+		return fmt.Errorf("%s is not tracked", rel)
+	}
+	s.memo.put(k, "")
+	return nil
 }
 
 func (s real) Repo(machine, path string) (repoview.View, error) {
 	r := s.repo(machine, path)
-	if err := checkTop(r); err != nil {
+	if err := s.top(machine, r); err != nil {
 		return repoview.View{}, err
 	}
 	var x repoview.Extra
 	if s.extra != nil {
-		x = s.extra(machine, mainPath(r))
+		x = s.extra(machine, s.main(machine, r))
 	}
 	in, err := repoview.Gather(r, s.h, s.gh, time.Now(), x)
 	if err != nil {
@@ -147,7 +252,7 @@ func (s real) Repo(machine, path string) (repoview.View, error) {
 
 func (s real) Branch(machine, path string) (string, error) {
 	r := s.repo(machine, path)
-	if err := checkTop(r); err != nil {
+	if err := s.top(machine, r); err != nil {
 		return "", err
 	}
 	wts, err := r.Worktrees()
@@ -165,21 +270,28 @@ func (s real) Branch(machine, path string) (string, error) {
 
 func (s real) Doc(machine, path, rel string) (Doc, error) {
 	r := s.repo(machine, path)
-	if err := checkTop(r); err != nil {
+	if err := s.top(machine, r); err != nil {
 		return Doc{}, err
 	}
-	if _, err := r.R.Git(r.Dir, "ls-files", "--error-unmatch", "--", rel); err != nil {
-		return Doc{}, fmt.Errorf("%s is not tracked", rel)
+	if err := s.tracked(machine, r, rel); err != nil {
+		return Doc{}, err
 	}
 	text, err := r.ReadWorking(rel)
 	if err != nil {
 		return Doc{}, err
 	}
 	d := Doc{Text: string(text), Hunks: []gitrepo.Hunk{}}
+	hs, herr := r.Hunks(rel)
+	if herr == nil && len(hs) == 0 {
+		// A tracked file without a difference to HEAD: its HEAD version is the text, no need to ask git for it
+		// (the usual case, and one call less every time the Bridge reads the file).
+		d.Base = d.Text
+		return d, nil
+	}
 	if base, err := r.Show("HEAD", rel); err == nil { // new file: no base
 		d.Base = string(base)
 	}
-	if hs, err := r.Hunks(rel); err == nil && hs != nil {
+	if herr == nil {
 		d.Hunks = hs
 	}
 	return d, nil
@@ -190,7 +302,7 @@ func (s real) Doc(machine, path, rel string) (Doc, error) {
 // the working tree of the repo's main checkout.
 func (s real) Parts(machine, path string) (overview.Parts, error) {
 	r := s.repo(machine, path)
-	if err := checkTop(r); err != nil {
+	if err := s.top(machine, r); err != nil {
 		return overview.Parts{}, err
 	}
 	var p overview.Parts
@@ -202,7 +314,7 @@ func (s real) Parts(machine, path string) (overview.Parts, error) {
 	}
 	// Context and REGISTER belong to the repo: read the main checkout's
 	// working tree, also from a worktree space.
-	m := s.repo(machine, mainPath(r))
+	m := s.repo(machine, s.main(machine, r))
 	p.Context = overview.FindContext(m.ReadWorking)
 	// A missing REGISTER is normal; one that exists but cannot be read is
 	// named, so its open items are not lost in silence.
@@ -235,7 +347,7 @@ func (s real) Live(machine, path string) status.Repo {
 	if s.live == nil {
 		return status.Repo{Coordinators: []status.Coord{}}
 	}
-	return s.live(machine, mainPath(s.repo(machine, path)))
+	return s.live(machine, s.main(machine, s.repo(machine, path)))
 }
 
 type entry struct {
@@ -253,6 +365,13 @@ type liveEntry struct {
 	r  status.Repo
 }
 
+// headsEntry is the `##` headings of a worktree's spec file.
+type headsEntry struct {
+	at   time.Time
+	spec string
+	hs   []string
+}
+
 type handler struct {
 	src Source
 	now func() time.Time
@@ -262,6 +381,7 @@ type handler struct {
 	space map[string]entry
 	parts map[string]partsEntry
 	live  map[string]liveEntry
+	heads map[string]headsEntry
 
 	refreshing map[string]bool // background refreshes running, by kind and key
 	bg         func(func())    // runs a background refresh (go f(); tests run it in place)
@@ -278,7 +398,8 @@ func newHandler(src Source, now func() time.Time) http.Handler {
 // newHandlerBG is newHandler with its own runner for background refreshes (tests run them in place or later).
 func newHandlerBG(src Source, now func() time.Time, bg func(func())) http.Handler {
 	h := &handler{src: src, now: now, repos: map[string]entry{}, space: map[string]entry{},
-		parts: map[string]partsEntry{}, live: map[string]liveEntry{}, refreshing: map[string]bool{}, bg: bg}
+		parts: map[string]partsEntry{}, live: map[string]liveEntry{}, heads: map[string]headsEntry{},
+		refreshing: map[string]bool{}, bg: bg}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repo", h.serveRepo)
 	mux.HandleFunc("GET /space", h.serveSpace)
@@ -446,11 +567,7 @@ func (h *handler) serveSpace(w http.ResponseWriter, r *http.Request) {
 				body.Coordinator = &p.Coordinator
 			}
 			if p.Spec != "" {
-				if d, err := h.src.Doc(machine, path, p.Spec); err == nil {
-					if hs := plans.ParseSpec(p.Spec, []byte(d.Text)).Headings; hs != nil {
-						body.SpecHeadings = hs
-					}
-				}
+				body.SpecHeadings = h.specHeadings(machine, path, p.Spec)
 			}
 			break
 		}
@@ -462,6 +579,31 @@ func (h *handler) serveSpace(w http.ResponseWriter, r *http.Request) {
 	}
 	h.store(h.space, k, b)
 	write(w, b)
+}
+
+// specHeadings are the `##` headings of the worktree's spec, which the Bridge lists until /doc answered. They are
+// read once per repoTTL and not with every /space (every 10 s): reading the file costs git calls. A file that
+// cannot be read now is asked again with the next /space.
+func (h *handler) specHeadings(machine, path, spec string) []string {
+	k := key(machine, path)
+	h.mu.Lock()
+	e, ok := h.heads[k]
+	h.mu.Unlock()
+	if ok && e.spec == spec && h.now().Sub(e.at) < repoTTL {
+		return e.hs
+	}
+	hs := []string{}
+	d, err := h.src.Doc(machine, path, spec)
+	if err != nil {
+		return hs
+	}
+	if got := plans.ParseSpec(spec, []byte(d.Text)).Headings; got != nil {
+		hs = got
+	}
+	h.mu.Lock()
+	h.heads[k] = headsEntry{h.now(), spec, hs}
+	h.mu.Unlock()
+	return hs
 }
 
 // buildParts reads the repo parts and caches them; an error drops the cached ones.
