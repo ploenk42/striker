@@ -62,6 +62,12 @@ The line between the person and `awayteam` is crossed in these ways only:
 - **Up:** an agent writes its own status file; `striker serve` reads it over hc. Nothing else an agent writes
   reaches the person's account, apart from what Striker reads in the worktree as above (OpenSpec files, which
   become task prompts).
+- **Up, for the Bridge:** `striker serve` also reads the repos themselves for the bridge views, with git as the
+  person. A repo's `.git` is writable for the agents, and git starts programs a repo's config names. So Striker
+  runs only git commands that read, each with the pager, the fsmonitor hook and signature checks switched off
+  on its command line, and never `git diff` (which would run a repo's filters and diff drivers): it compares a
+  file with its committed version itself. Branch names that look like options are ignored, and `/doc` serves
+  only tracked, plain `.md` files (no link).
 
 ## The rules
 
@@ -108,7 +114,8 @@ that lets the person become `awayteam` without a password, and nothing more:
 
 `awayteam` is not in the `sudo` group and has no sudoers rule of its own, so sudo does not let it become root
 or the person. It gets write access (ACLs) to the fleet repos and their worktrees, and to the shared status and
-status-line folders. **Why:** an agent that goes wrong can damage the repos it works in, but not the person's
+status-line folders. It may also add entries to the repos' parent folders, where new worktrees are made; the
+setup script sets the sticky bit there, so it can neither rename nor remove what others own in them. **Why:** an agent that goes wrong can damage the repos it works in, but not the person's
 files or the hc socket. `--preserve-env=HC_TERMINAL_ID` only carries the terminal id across, so the agent's
 status line can name its terminal.
 
@@ -138,7 +145,14 @@ Striker checks every request before it acts:
 - the file belongs to a fleet repo with a `user` on that machine, and a coordinator's file names a valid change;
 - the kind is allowed for the role (otherwise, for example, `start-coordinator darf nur der Lead anfragen`, "only the lead may ask for start-coordinator");
 - change names and roles match fixed patterns, a `dispatch` has a task, a `send` has `to` and `text`;
-- `send` goes only to a terminal that the ledger shows Striker started for the same status file.
+- `send` goes only to a terminal that the ledger shows Striker started for the same status file, and only while
+  hc says the terminal at that address still is that agent (its labels, and when it was made): addresses are
+  given out again, and text for an agent must not land in whatever has its address later;
+- at most twelve task agents of one change run at a time.
+
+What an agent wrote never passes for Striker's or the human's word. An id, task or name that is more than a
+plain name is quoted and cut short in Striker's answers. In a task agent's answer or screen that Striker passes
+on to the coordinator, a line beginning with `[Striker]` gets a quote mark in front.
 
 Each request id is carried out once. The ledger `~/.striker/relay.json` on this computer records it under the key
 `<machine>|<status file>|<id>`, and a key that is already there is never carried out again, not even after a

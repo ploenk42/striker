@@ -43,8 +43,10 @@ spaces in the person's Herdr. Ask first and agree a time window. **Herdr is neve
 below runs inside the running app.
 
 1. **Set up:** `.\docs-site\demo\demo.ps1 -Target C:\Temp\striker-demo`.
-2. **Stop Striker's task:** `Stop-ScheduledTask -TaskName Striker`. Check that no `striker serve` is left
-   (`Get-Process striker`; a `striker` you started by hand elsewhere is not yours to stop without asking).
+2. **Stop Striker's task:** `Stop-ScheduledTask -TaskName Striker`. serve ends with the task. Check that no
+   `striker serve` is left (`Get-Process striker`): one that was started by hand, or by a build from before
+   serve ended with its task, still runs and holds port 7522. End that one too (`Stop-Process -Name striker`),
+   after asking if it is not yours.
 3. **Demo serve:** in a new PowerShell, point this shell (only this one) at the demo and start serve in the
    foreground:
 

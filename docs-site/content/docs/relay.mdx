@@ -22,7 +22,7 @@ themselves, and nothing on this page applies to them.
   participant T as Task agent (awayteam)
   L->>S: requests: start-coordinator, id c-add-farewell-1
   loop every 10 s
-    R->>H: find status files changed within a day, hc file read
+    R->>H: list the status files, hc file read those that changed
     H-->>R: requests
   end
   R->>R: check kind and role, ledger key machine|file|id
@@ -95,24 +95,41 @@ hc run --on <machine> --bg --name <role>-<task> --parent <coordinator> --label s
 }
 ```
 
-`outcome` is `started <address>`, `sent` or `error <reason>`. `watch` means Striker watches the agent and tells
-the coordinator its result; `delivered` that the result arrived; `turn` which of the agent's turns was
-delivered. The ledger is written after every request (to a temporary file, then renamed), so a restart of
-`striker serve` neither repeats a request nor loses a watch: the watches resume from the ledger. A request
-without an entry is still open; an `error` entry names the reason.
+`outcome` is `pending`, `started <address>`, `sent` or `error <reason>`. `watch` means Striker watches the agent
+and tells the coordinator its result; `delivered` that the result arrived; `turn` which of the agent's turns was
+delivered. Further fields appear only while they matter: `created_ms` (when hc made the agent's terminal),
+`answer` (the answer to the requester, until it has arrived) and `brief` (the change whose coordinator is still
+owed its brief).
 
-Errors are answered, never retried silently. The agent decides whether to try again with a new id.
+The ledger is written twice per request (to a temporary file, then renamed): `pending` before Striker starts
+anything, the outcome after. So a restart of `striker serve` neither repeats a request nor loses a watch: the
+watches resume from the ledger, and a request that still says `pending` was cut short by serve's end. Striker
+then does not carry it out again (the agent may be running); it answers
+`[Striker] Anfrage <id> abgelehnt: Striker wurde beendet, während er die Anfrage ausführte; …` and the requester
+decides. A request without an entry is still open; an `error` entry names the reason.
+
+Errors are answered, never retried silently, with one exception: when hc itself fails before anything was
+started (Striker cannot even ask whether the coordinator runs), nothing is recorded and the next tick tries
+again. The id is not used up by a fault the requester did not cause. Otherwise the agent decides whether to try
+again with a new id.
+
+An id is at most 100 characters without `|` and without line breaks or other control characters. One that is
+not is refused once (the ledger keeps a hash of it) and quoted, cut short, in the refusal. Names an agent wrote
+(a task, a `to`) are quoted the same way when they are more than a plain name.
 
 ## Answers
 
 Striker answers the requester in its terminal, with `striker send` semantics (quotes intact), always beginning
 `[Striker]`. It finds the requester by its labels on its machine: `striker.lead=<repo>`, or
 `striker.coordinator=<change>` with `striker.repo=<repo>`. If the requester is gone, the answer is only in the
-ledger. The texts are German, as in the code, with the English beside them:
+ledger. An answer that does not get through (hc fails, or the requester sits in front of a dialog and takes no
+message) is sent again with every tick until it arrives, for up to an hour. The texts are German, as in the
+code, with the English beside them:
 
 | Case | Message | English |
 |---|---|---|
 | coordinator started | `[Striker] Anfrage <id>: Koordinator für <change> läuft als <address>.` | request `<id>`: coordinator for `<change>` runs as `<address>`. |
+| coordinator started in front of a dialog | `[Striker] Anfrage <id>: Koordinator für <change> läuft als <address>, wartet aber noch auf eine Eingabe des Menschen (Status <state>). Striker schickt ihm die Einweisung, sobald er bereit ist.` | … runs as `<address>` but still waits for input from the human (the folder's trust question, a login). Striker sends its brief once it is ready. |
 | task agent started | `[Striker] Anfrage <id>: <role>-<task> läuft als <address>.` | request `<id>`: `<role>-<task>` runs as `<address>`. |
 | text sent | `[Striker] Anfrage <id>: an <name> (<address>) geschickt.` | request `<id>`: sent to `<name>` (`<address>`). |
 | refused or failed | `[Striker] Anfrage <id> abgelehnt: <reason>.` | request `<id>` refused: `<reason>`. |
@@ -137,7 +154,11 @@ and from carrying it out, for example:
 - `kein Task <task> im Change <change>` (no task `<task>` in change `<change>`)
 - `<name> hat Striker nicht für diesen Koordinator gestartet` (Striker did not start `<name>` for this
   coordinator)
-- `hc run scheiterte: …` (hc run failed: …)
+- `<name> (<address>) läuft nicht mehr` (`<name>` no longer runs: its terminal is gone, or another terminal has
+  its address now)
+- `für <change> laufen schon <n> Task-Agents (höchstens 12); warte, bis einer fertig ist` (twelve task agents
+  of the change run already)
+- `hc run scheiterte: …` (hc run failed: …; the message names the call, not the prompt it carried)
 
 A status file that belongs to no relayed fleet repo gets a ledger entry
 (`kein weitergeleitetes Fleet-Repo <repo> auf <machine>`, "no relayed fleet repo `<repo>` on `<machine>`") but
@@ -169,7 +190,18 @@ and tells the coordinator:
 - **After a `send`:** `hc wait` answers a done agent at once with its current turn. Striker waits until the turn
   is higher than the one it delivered, then delivers the new answer.
 - **Lost connection:** only hc's own word that the terminal does not exist ends a watch. A lost connection to
-  the machine or a timeout of the call is waited out.
-- **Coordinator gone:** if the coordinator cannot be found when the result is due, nobody is left to tell. The
+  the machine or a timeout of the call is waited out, with pauses that grow from ten seconds to five minutes.
+  After a day without an answer the watch is given up (`"watch": false`).
+- **The same agent:** hc gives addresses out again, for one after the machine restarted. Before Striker reads a
+  screen or sends text it asks hc whether the terminal at the address still is the agent: started with the
+  labels of that task, role and change, and made when the agent was. If not, the agent counts as ended, nothing
+  of that screen is passed on and no text is sent there.
+- **Agent text stays agent text:** a line of an agent's answer or screen that begins with `[Striker]` is passed
+  on with `> ` in front. The briefs take a `[Striker]` message that quotes the human's answer for an approval;
+  an agent cannot write one into its own answer.
+- **Result not delivered:** if hc fails or the coordinator takes no message when the result is due (it sits in
+  front of a dialog itself), the result is not lost: the watch asks again and tells again, with growing pauses,
+  for up to a day.
+- **Coordinator gone:** if there is no coordinator any more when the result is due, nobody is left to tell. The
   watch ends silently and the ledger entry gets `"watch": false` (with `"delivered": false`), so it is not
   watched again.

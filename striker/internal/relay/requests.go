@@ -5,8 +5,11 @@ package relay
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"path"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -62,9 +65,53 @@ type File struct {
 	Requests []Request
 }
 
-// Key is the ledger key of request id in f: <machine>|<file name>|<id>.
+// Key is the ledger key of request id in f: <machine>|<file name>|<id>. An
+// id that is refused as an id (badID) is kept as a short hash of itself, so
+// the refusal is still answered once only, whatever the id holds and however
+// long it is.
 func (f File) Key(id string) string {
+	if badID(id) {
+		sum := sha256.Sum256([]byte(id))
+		id = "!" + hex.EncodeToString(sum[:8])
+	}
 	return f.Machine + "|" + path.Base(f.Path) + "|" + id
+}
+
+// badID reports whether id cannot be a ledger key or stand in an answer as it
+// is: a bar would split the key, a line break or control character would
+// shape the message Striker sends back (a second line reading like a message
+// of its own), and a megabyte is no name.
+func badID(id string) bool {
+	if len(id) > 100 {
+		return true
+	}
+	for _, r := range id {
+		if r == '|' || r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+// show is a value an agent wrote, for an answer or a ledger entry: in quotes,
+// control characters escaped, at most 60 characters.
+func show(s string) string {
+	if r := []rune(s); len(r) > 60 {
+		return strconv.Quote(string(r[:60]) + "…")
+	}
+	return strconv.Quote(s)
+}
+
+var plainRe = regexp.MustCompile(`^[A-Za-z0-9._#-]{1,60}$`)
+
+// plain is s as it is when it is a short name (an id, a task, a terminal
+// name), else show(s). Answers so read as before for what agents normally
+// write and cannot be shaped by what they should not.
+func plain(s string) string {
+	if plainRe.MatchString(s) {
+		return s
+	}
+	return show(s)
 }
 
 // splitName gives repo and change of a status file name.
@@ -89,45 +136,84 @@ func relayedMachines(f fleet.Fleet) []string {
 	return ms
 }
 
+// Reader reads the status files with requests, tick after tick. It remembers
+// each file's time and size and reads only the files that changed since: a
+// folder holds one file per lead and per change ever worked on, nearly all of
+// them unchanged from one tick to the next. The zero value is ready.
+type Reader struct {
+	seen map[string]fileState // by machine and file name
+}
+
+type fileState struct {
+	stamp    string // find's time and size of the file when it was read
+	requests []Request
+}
+
 // Read lists, per machine with relayed repos, the status files of its
-// status_dir changed within a day and returns those with requests, sorted by
-// machine and name. Errors (find, read, invalid JSON) yield no file: the
-// status report shows them already.
-func Read(c hc.Client, f fleet.Fleet) []File {
+// status_dir and returns those with requests, sorted by machine and name. A
+// file counts however old it is: a request written on Friday is carried out
+// on Monday. Only plain files below a megabyte are read (no link an agent put
+// there, no pipe, nothing that never ends). Errors (find, read, invalid JSON)
+// yield no file: the status report shows them already; a file that could not
+// be read is read again at the next tick.
+func (rd *Reader) Read(c hc.Client, f fleet.Fleet) []File {
 	var files []File
+	seen := map[string]fileState{}
 	for _, m := range relayedMachines(f) {
 		dir, ok := f.StatusDir[m]
 		if !ok {
 			continue
 		}
-		out, err := c.R.Run("exec", "--on", m, "find", dir, "-maxdepth", "1", "-name", "*.json", "-mmin", "-1440", "-printf", `%f\n`)
+		// find expands the \n itself; the line is "<time> <size> <name>"
+		out, err := c.R.Run("exec", "--on", m, "find", dir, "-maxdepth", "1", "-type", "f", "-name", "*.json",
+			"-size", "-1024k", "-printf", `%T@ %s %f\n`)
 		if err != nil {
+			// the machine did not answer: what is known of its files stays for the next tick
+			for k, st := range rd.seen {
+				if strings.HasPrefix(k, m+"|") {
+					seen[k] = st
+				}
+			}
 			continue
 		}
+		stamps := map[string]string{}
 		var names []string
-		for _, n := range strings.Split(string(out), "\n") {
-			n = strings.TrimSpace(n)
+		for _, l := range strings.Split(string(out), "\n") {
+			parts := strings.SplitN(strings.TrimSpace(l), " ", 3)
+			if len(parts) != 3 {
+				continue
+			}
+			n := parts[2]
 			if strings.HasSuffix(n, ".json") && !strings.ContainsAny(n, `/\`) {
 				names = append(names, n)
+				stamps[n] = parts[0] + " " + parts[1]
 			}
 		}
 		sort.Strings(names)
 		for _, n := range names {
 			p := dir + "/" + n
-			b, err := c.ReadFile(m, p)
-			if err != nil {
-				continue
+			st, known := rd.seen[m+"|"+n]
+			if !known || st.stamp != stamps[n] {
+				b, err := c.ReadFile(m, p)
+				if err != nil {
+					continue // not remembered: read again next time
+				}
+				st = fileState{stamp: stamps[n], requests: parseRequests(b)}
 			}
-			rs := parseRequests(b)
-			if len(rs) == 0 {
+			seen[m+"|"+n] = st
+			if len(st.requests) == 0 {
 				continue
 			}
 			repo, change := splitName(n)
-			files = append(files, File{Machine: m, Path: p, Repo: repo, Change: change, Requests: rs})
+			files = append(files, File{Machine: m, Path: p, Repo: repo, Change: change, Requests: st.requests})
 		}
 	}
+	rd.seen = seen
 	return files
 }
+
+// Read is one read of the status files without a memory of earlier ones.
+func Read(c hc.Client, f fleet.Fleet) []File { return new(Reader).Read(c, f) }
 
 // parseRequests reads "requests" of a status file body; an entry that is no
 // object is skipped.
@@ -204,18 +290,17 @@ func checkFile(f fleet.Fleet, fl File) string {
 		}
 	}
 	if !relayed {
-		return "kein weitergeleitetes Fleet-Repo " + fl.Repo + " auf " + fl.Machine
+		return "kein weitergeleitetes Fleet-Repo " + plain(fl.Repo) + " auf " + fl.Machine
 	}
 	if fl.Change != "" && !coord.ValidChange(fl.Change) {
-		return "ungültiger Change-Name " + strconv.Quote(fl.Change) + " im Dateinamen"
+		return "ungültiger Change-Name " + show(fl.Change) + " im Dateinamen"
 	}
 	return ""
 }
 
 func checkRequest(fl File, r Request) string {
-	switch {
-	case strings.ContainsAny(r.ID, "|\n\r\t") || len(r.ID) > 100:
-		return "ungültige id " + strconv.Quote(r.ID)
+	if badID(r.ID) {
+		return "ungültige id " + show(r.ID) + " (höchstens 100 Zeichen, kein |, kein Zeilenumbruch)"
 	}
 	lead := fl.Change == ""
 	switch r.Do {
@@ -224,14 +309,14 @@ func checkRequest(fl File, r Request) string {
 			return "start-coordinator darf nur der Lead anfragen"
 		}
 		if !coord.ValidChange(r.Change) {
-			return "ungültiger Change-Name " + strconv.Quote(r.Change)
+			return "ungültiger Change-Name " + show(r.Change)
 		}
 	case "dispatch":
 		if lead {
 			return "dispatch darf nur ein Koordinator anfragen"
 		}
 		if !dispatch.ValidRole(r.Role) {
-			return "ungültige Rolle " + strconv.Quote(r.Role)
+			return "ungültige Rolle " + show(r.Role)
 		}
 		if strings.TrimSpace(r.Task) == "" {
 			return "dispatch ohne task"
@@ -247,7 +332,7 @@ func checkRequest(fl File, r Request) string {
 			return "send ohne text"
 		}
 	default:
-		return "unbekannte Anfrage " + strconv.Quote(r.Do)
+		return "unbekannte Anfrage " + show(r.Do)
 	}
 	return ""
 }

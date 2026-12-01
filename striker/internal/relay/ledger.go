@@ -29,7 +29,22 @@ type Entry struct {
 	// Turn is the agent's turn (hc wait) whose result was delivered, so a
 	// later watch of the same agent does not deliver it again.
 	Turn int `json:"turn,omitempty"`
+	// Created is when hc made the agent's terminal (created_ms of hc get). hc
+	// gives addresses out again; with it Striker tells the agent from whatever
+	// sits at its address later. 0: not known.
+	Created int64 `json:"created_ms,omitempty"`
+	// Answer is the message for the requester that has not reached it yet; ""
+	// once it did (or nobody is left to tell).
+	Answer string `json:"answer,omitempty"`
+	// Brief is the change whose coordinator (at Address) has not got its
+	// brief yet: it was started but sat in front of a dialog. "" once sent.
+	Brief string `json:"brief,omitempty"`
 }
+
+// pending is the outcome of a request Striker is carrying out right now. It
+// is written before anything is started; an entry that still says so when
+// serve starts was cut short by serve's end.
+const pending = "pending"
 
 // Ledger is Striker's record of carried-out requests (~/.striker/relay.json),
 // keyed <machine>|<status file>|<id> (File.Key). Striker never writes into the
@@ -82,6 +97,14 @@ func (l *Ledger) Put(key string, e Entry) {
 		l.Entries = map[string]Entry{}
 	}
 	l.Entries[key] = e
+}
+
+// Drop takes an entry out again (a request that could not even be begun and
+// is tried anew).
+func (l *Ledger) Drop(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.Entries, key)
 }
 
 // Snapshot is a copy of all entries.

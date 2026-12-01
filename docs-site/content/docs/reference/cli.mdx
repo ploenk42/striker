@@ -13,7 +13,7 @@ usage:
   striker send <addr> --file <file>
   striker start-lead <repo>
   striker start-coordinator <repo> <change>
-  striker serve [--addr 127.0.0.1:7522]
+  striker serve [--addr 127.0.0.1:7522] [--no-relay]
   striker issues <change>
   striker issues <plan file>
   striker dispatch <role> <task id | #issue> --plan <change> [--dry-run]
@@ -158,14 +158,16 @@ A relayed coordinator asks with a `dispatch` request instead (see [Status file](
 ### striker serve
 
 ```text
-striker serve [--addr 127.0.0.1:7522]
+striker serve [--addr 127.0.0.1:7522] [--no-relay]
 ```
 
 The long-running part of Striker, started by the installers at login. It serves, on a loopback address only (other
-hosts are refused, and requests whose `Host` header is not `127.0.0.1:<port>` or `localhost:<port>` get 403):
+hosts are refused). A request gets 403 unless its `Host` header names the listener (its address, or `localhost`,
+on the listen port), and when a browser marks it as coming from another site (`Sec-Fetch-Site`): a web page can
+neither read these endpoints nor make serve work for it.
 
-- `/status`: the same report as `striker status`, rebuilt every 20 s;
-- `/crew`: the crew list for the LCARS sidebar (names, ranks, model, tokens);
+- `/status`: the same report as `striker status`, rebuilt every 20 s while someone asks for it;
+- `/crew`: the crew list for the LCARS sidebar (names, ranks, model, tokens), rebuilt the same way;
 - `/repo`, `/space`, `/doc`, `/overview`: the data of the bridge views.
 
 It also runs the relay every 10 s: it reads the `requests` of the status files on machines with relayed repos,
@@ -173,9 +175,16 @@ carries out each new id once, answers the requester and reports finished task ag
 What it did is kept in `~/.striker/relay.json`. If that file cannot be read, the relay stays off (so nothing runs
 twice) and the rest of serve keeps running.
 
+Only one serve of a user runs the relay: it holds `~/.striker/relay.lock`, and a second serve (on another
+`--addr`) says `relay off` and serves the reports and the Bridge only. `--no-relay` asks for that outright, for
+trying a new build beside the running one. A serve whose port is taken ends before it starts anything.
+
+On Windows the scheduled task runs serve under a console host (`conhost.exe --headless`); serve ends when that
+host ends, so stopping the task stops serve.
+
 ```text
 striker serve
-striker serve --addr 127.0.0.1:7600
+striker serve --addr 127.0.0.1:7600 --no-relay
 ```
 
 ### striker statusline

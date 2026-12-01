@@ -168,6 +168,48 @@ func TestStartLeadRootArgv(t *testing.T) {
 	}
 }
 
+// B1: a repo on this computer needs no status_dir entry; its lead's status file is under ~/.striker/status, where
+// the status report reads it. A repo on another machine without one fails before anything is started.
+func TestStartLeadLocalStatusFile(t *testing.T) {
+	uh, err := os.UserHomeDir()
+	if err != nil {
+		t.Skip(err)
+	}
+	local := fleet.Repo{Name: "loc", Path: "/Users/you/loc", Space: "loc"}
+	got, err := StatusFile(fleet.Fleet{}, local, uh)
+	if want := filepath.Join(uh, ".striker", "status", "loc.json"); err != nil || got != want {
+		t.Fatalf("local: %q %v, want %q", got, err, want)
+	}
+	// an entry for "" (the workaround so far) still wins
+	got, _ = StatusFile(fleet.Fleet{StatusDir: map[string]string{"": "/custom"}}, local, uh)
+	if got != "/custom/loc.json" {
+		t.Fatalf("explicit local dir: %q", got)
+	}
+	if _, err := StatusFile(fleet.Fleet{}, fleet.Repo{Name: "beta", Machine: "remote1"}, uh); err == nil {
+		t.Fatal("remote repo without status_dir: no error")
+	}
+
+	f := &fakeHC{state: "idle"}
+	ran := 0
+	run := func(a ...string) ([]byte, error) { ran++; return []byte(`{"terminal":"t9"}`), nil }
+	brief := filepath.Join(t.TempDir(), "lead.md")
+	os.WriteFile(brief, []byte("{status_file}\n"), 0o644)
+	if _, err := Start(hc.Client{R: f}, run, fleet.Fleet{Repos: []fleet.Repo{local}}, "loc", brief); err != nil {
+		t.Fatal(err)
+	}
+	last := f.args[len(f.args)-1]
+	if last[0] != "send" || last[2] != filepath.Join(uh, ".striker", "status", "loc.json") {
+		t.Fatalf("brief %q", last)
+	}
+	// no status_dir for the machine: refused before a space is made
+	ran = 0
+	f = &fakeHC{state: "idle"}
+	remote := fleet.Fleet{Repos: []fleet.Repo{{Name: "beta", Machine: "remote1", Path: "/srv/beta", Space: "beta"}}}
+	if _, err := Start(hc.Client{R: f}, run, remote, "beta", brief); err == nil || ran != 0 || len(f.args) != 0 {
+		t.Fatalf("remote without status_dir: err=%v, spaces made %d, hc calls %d", err, ran, len(f.args))
+	}
+}
+
 func TestStartLeadAwayteamArgv(t *testing.T) {
 	f := &fakeHC{state: "idle"}
 	var got []string

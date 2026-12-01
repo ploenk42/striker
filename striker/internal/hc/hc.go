@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os/exec"
 	"strconv"
@@ -36,7 +37,32 @@ func (e *ExecError) Error() string {
 	if bin == "" {
 		bin = "hc"
 	}
-	return fmt.Sprintf("%s %s: %v: %s", bin, strings.Join(e.Args, " "), e.Err, first)
+	return fmt.Sprintf("%s %s: %v: %s", bin, argLine(e.Args), e.Err, first)
+}
+
+// argLine is the command line for an error text. An argument can be a whole
+// prompt or brief (hc run, hc send): each is cut to its first line and 80
+// characters, the line to 400. So a failure says what was called and why it
+// failed, and whoever is told about it (an agent, through the relay) is not
+// handed the text the call carried.
+func argLine(args []string) string {
+	const maxArg, maxLine = 80, 400
+	parts := make([]string, len(args))
+	for i, a := range args {
+		first, _, cut := strings.Cut(a, "\n")
+		if r := []rune(first); len(r) > maxArg {
+			first, cut = string(r[:maxArg]), true
+		}
+		if cut {
+			first += "…"
+		}
+		parts[i] = first
+	}
+	line := strings.Join(parts, " ")
+	if r := []rune(line); len(r) > maxLine {
+		line = string(r[:maxLine]) + "…"
+	}
+	return line
 }
 
 func (e *ExecError) Unwrap() error { return e.Err }
@@ -66,6 +92,38 @@ func (x Exec) timeoutFor(args []string) time.Duration {
 	return d
 }
 
+// maxOutput bounds what one call may print (stdout, and stderr on its own).
+// Striker reads files and listings that agents write; a status file swapped
+// for a device or grown without end must not grow serve's memory with it. The
+// largest honest answers (a hundred files of an OpenSpec store in one git
+// show) stay far below.
+var maxOutput = 64 << 20
+
+// capped is a buffer that takes at most max bytes; the first write beyond
+// calls over (which ends the command) and is refused. The buffer is a field,
+// not embedded: its ReadFrom would be promoted, io.Copy would use it and
+// never come by Write.
+type capped struct {
+	buf  bytes.Buffer
+	max  int
+	over func()
+	hit  bool
+}
+
+func (c *capped) Write(p []byte) (int, error) {
+	if c.buf.Len()+len(p) > c.max {
+		if !c.hit {
+			c.hit = true
+			c.over()
+		}
+		return 0, errors.New("too much output")
+	}
+	return c.buf.Write(p)
+}
+
+func (c *capped) Bytes() []byte  { return c.buf.Bytes() }
+func (c *capped) String() string { return c.buf.String() }
+
 func (x Exec) Run(args ...string) ([]byte, error) {
 	bin := x.Bin
 	if bin == "" {
@@ -76,14 +134,18 @@ func (x Exec) Run(args ...string) ([]byte, error) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.WaitDelay = 2 * time.Second // do not hang on pipes held by grandchildren
-	var out, errb bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errb
+	out := &capped{max: maxOutput, over: cancel}
+	errb := &capped{max: maxOutput, over: cancel}
+	cmd.Stdout, cmd.Stderr = out, errb
 	if err := cmd.Run(); err != nil {
+		first := ""
+		if len(args) > 0 {
+			first = args[0]
+		}
+		if out.hit || errb.hit {
+			return nil, &ExecError{Bin: bin, Args: args, Err: fmt.Errorf("%s %s: more than %d MB of output", bin, first, maxOutput>>20), Timeout: true}
+		}
 		if ctx.Err() == context.DeadlineExceeded {
-			first := ""
-			if len(args) > 0 {
-				first = args[0]
-			}
 			return out.Bytes(), &ExecError{Args: args, Stderr: errb.String(), Err: fmt.Errorf("%s %s: timed out after %s", bin, first, timeout), Bin: bin, Timeout: true}
 		}
 		return out.Bytes(), &ExecError{Bin: bin, Args: args, Stderr: errb.String(), Err: err}

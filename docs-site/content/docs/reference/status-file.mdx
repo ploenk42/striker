@@ -125,10 +125,12 @@ chosen by the agent and a `do`:
 
 Rules:
 
-- `striker serve` reads status files changed within the last day, every 10 s, on machines with relayed repos.
+- `striker serve` looks at the status files every 10 s, on machines with relayed repos, and reads those that
+  changed since its last look. A request counts however old its file is. Only plain files below a megabyte are
+  read (no link, no pipe).
 - Each `id` is carried out once. The ledger key is `<machine>|<status file name>|<id>`; a new attempt needs a new
   `id`. Requests without `id` and repeats of an `id` within the file are ignored.
-- An `id` may not contain `|`, line breaks or tabs and is at most 100 characters.
+- An `id` may not contain `|`, line breaks, tabs or other control characters and is at most 100 characters.
 - A request the role may not make, with missing fields or an unknown `do`, is refused.
 - Striker answers in the requester's terminal: `[Striker] Anfrage <id>: …` ("request `<id>`: …") when done,
   `[Striker] Anfrage <id> abgelehnt: <reason>` ("request `<id>` refused: `<reason>`") when refused.

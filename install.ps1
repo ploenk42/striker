@@ -45,15 +45,21 @@ if (-not (Test-Path $fleet)) {
     Write-Host "copied striker\fleet.example.json to $fleet; enter your repos there"
 }
 
-# striker on the user PATH, and STRIKER_HOME so the task and the CLI find fleet.json and briefs
+# striker on the user PATH, and STRIKER_HOME so the task and the CLI find fleet.json and briefs.
+# The PATH is read and written as it is stored: entries like %USERPROFILE%\go\bin or %PNPM_HOME% stay
+# references. [Environment]::GetEnvironmentVariable would hand them over expanded, and writing that back would
+# freeze today's values into the PATH.
 $bin = Split-Path $exe
-$userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+$envKey = Get-Item 'HKCU:\Environment'
+$userPath = [string]$envKey.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
 $entries = @($userPath -split ';' | Where-Object { $_ })
-if (-not ($entries -contains $bin)) {
+$expanded = @($entries | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_).TrimEnd('\') })
+if (-not ($expanded -contains $bin.TrimEnd('\'))) {
     $entries += $bin
-    [Environment]::SetEnvironmentVariable('Path', ($entries -join ';'), 'User')
+    Set-ItemProperty -Path 'HKCU:\Environment' -Name 'Path' -Value ($entries -join ';') -Type ExpandString
     Write-Host "added $bin to the user PATH (new shells pick it up)"
 }
+# setting a variable this way also tells running programs that the environment changed (the PATH above included)
 [Environment]::SetEnvironmentVariable('STRIKER_HOME', (Join-Path $repo 'striker'), 'User')
 Write-Host "set user environment variable STRIKER_HOME"
 

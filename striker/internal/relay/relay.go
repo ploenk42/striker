@@ -23,15 +23,25 @@ type Relay struct {
 	W *Watcher
 	// Logf reports what cannot be answered to anyone; may be nil.
 	Logf func(format string, a ...any)
+
+	files Reader // which status files were read, so only changed ones are read again
 }
 
-// Tick reads the status files once and handles each new request in file
+// Tick first sends the answers that have not reached their requesters yet
+// and the briefs of coordinators that were not ready when they were started.
+// Then it reads the status files once and handles each new request in file
 // order: a refused one is recorded and answered, the rest carried out. Then
 // it starts watches for open ledger entries. The error is a failed ledger
 // save, after which the tick stops (nothing is done twice).
 func (r *Relay) Tick(ctx context.Context) error {
+	if err := Answer(r.C, r.L); err != nil {
+		return err
+	}
 	f := r.Fleet()
-	for _, file := range Read(r.C, f) {
+	if err := Briefs(r.C, f, r.Briefs, r.L, r.Logf); err != nil {
+		return err
+	}
+	for _, file := range r.files.Read(r.C, f) {
 		for _, req := range file.Requests {
 			if ctx.Err() != nil {
 				return nil
@@ -59,9 +69,13 @@ func (r *Relay) Tick(ctx context.Context) error {
 	return nil
 }
 
-// Run resumes the watches of the ledger, then ticks at once and every
-// `every` until ctx ends; it returns after the watches have ended.
+// Run closes what a serve before this one left half done (Resume), resumes
+// the watches of the ledger, then ticks at once and every `every` until ctx
+// ends; it returns after the watches have ended.
 func (r *Relay) Run(ctx context.Context, every time.Duration) {
+	if err := Resume(r.L); err != nil && r.Logf != nil {
+		r.Logf("relay: %v", err)
+	}
 	if r.W != nil {
 		r.W.Start(ctx)
 		defer r.W.Wait()

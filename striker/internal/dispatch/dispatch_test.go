@@ -85,8 +85,14 @@ func TestResolveDuplicateFirstWins(t *testing.T) {
 }
 
 func TestRoleAndTopic(t *testing.T) {
-	if !ValidRole("spec-reviewer") || ValidRole("Bad Role") || ValidRole("") || ValidRole("a/b") {
+	if !ValidRole("spec-reviewer") || !ValidRole("implementer") || !ValidRole("qa2") || ValidRole("Bad Role") || ValidRole("") || ValidRole("a/b") {
 		t.Error("role validation")
+	}
+	// a role is the start of `hc run --name <role>-<task>`: one that begins with a hyphen would read as an option
+	for _, bad := range []string{"--bg", "-x", "a--b", "impl-"} {
+		if ValidRole(bad) {
+			t.Errorf("role %q accepted", bad)
+		}
 	}
 	for _, a := range Argv("r", 1, "", "/w", "P") {
 		if strings.HasPrefix(a, "striker.topic") {

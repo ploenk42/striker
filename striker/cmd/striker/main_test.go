@@ -75,6 +75,19 @@ func TestGuardRefusesOtherSites(t *testing.T) {
 	}
 }
 
+func TestStatuslineCommand(t *testing.T) {
+	for exe, want := range map[string]string{
+		`C:\Users\you\striker\striker\bin\striker.exe`:    `C:/Users/you/striker/striker/bin/striker.exe statusline`,
+		`C:\Users\Jo Doe\striker\striker\bin\striker.exe`: `"C:/Users/Jo Doe/striker/striker/bin/striker.exe" statusline`,
+		`/Users/jo doe/striker/striker/bin/striker`:       `"/Users/jo doe/striker/striker/bin/striker" statusline`,
+		`/home/you/striker/striker/bin/striker`:           `/home/you/striker/striker/bin/striker statusline`,
+	} {
+		if got := statuslineCommand(exe); got != want {
+			t.Errorf("%s: %s, want %s", exe, got, want)
+		}
+	}
+}
+
 func TestStartCoordinatorArgsCheckedFirst(t *testing.T) {
 	// The fleet path does not exist: any case that reached fleet.Load would
 	// return 1, and nothing here may start anything.

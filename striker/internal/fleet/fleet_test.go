@@ -24,6 +24,19 @@ func TestLoadFleetWithBOM(t *testing.T) {
 	}
 }
 
+// Two entries of one name cannot be told apart by anything that names a repo: the file is refused.
+func TestLoadRefusesDuplicateNames(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "fleet.json")
+	body := `{"repos":[{"name":"alpha","path":"C:/x/alpha"},{"name":"beta","machine":"remote1","path":"/srv/beta"},{"name":"alpha","machine":"remote1","path":"/srv/alpha","user":"awayteam"}]}`
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f, err := Load(p)
+	if err == nil || !strings.Contains(err.Error(), `"alpha"`) || len(f.Repos) != 0 {
+		t.Fatalf("got %+v, %v", f, err)
+	}
+}
+
 func TestRepoAt(t *testing.T) {
 	f := Fleet{Repos: []Repo{{Name: "alpha", Machine: "remote1", Path: "/srv/alpha"}, {Name: "loc", Path: "/Users/p/loc"}}}
 	for _, tc := range []struct{ machine, path, want string }{

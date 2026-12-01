@@ -17,7 +17,8 @@ func TestRelayTick(t *testing.T) {
 	refused := "send remote1/t2b [Striker] Anfrage bad abgelehnt: unbekannte Anfrage \"nope\"."
 	second := "send remote1/t2c [Striker] dann"
 	f := &fakeHC{out: map[string]any{
-		findRemote1: "alpha--rb.json\n",
+		findRemote1:              found("alpha--rb.json"),
+		"get remote1/t2c --json": agentT2c,
 		"file read --on remote1 /var/lib/striker/status/alpha--rb.json": `{"requests":[
 			{"id":"fix-1","do":"send","to":"implementer-2.3","text":"erst"},
 			{"id":"bad","do":"nope"},

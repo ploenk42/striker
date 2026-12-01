@@ -142,7 +142,59 @@ Files: `striker/internal/gitrepo/` (`gitrepo.go`, new `diff.go`), new `striker/i
 ### Task 7: Review findings: fleet, relay, setup scripts and installers
 
 The reviewer's findings for `cmd/striker`, `coord`, `lead`, `dispatch`, `relay`, `status`, `crew`, `statusline`,
-`fleet`, `hc`, `striker/setup/`, `install.ps1` and `install.sh`. Listed here as in Task 6.
+`fleet`, `hc`, `striker/setup/`, `install.ps1` and `install.sh`. Listed here as in Task 6; `design.md` ("What the
+review changed in fleet and relay") gives the reasons, `BUGS.md` what stays open (B8 to B12).
+
+| # | Finding | What was done |
+| --- | --- | --- |
+| 7.1 | serve runs the person's git inside repos the fleet user can write | closed with 6.1 (git starts no program of the repo); running it as the fleet user was weighed and left |
+| 7.2 | `awayteam.sh`, as root: the pattern `<repo>-*` and `setfacl -R` follow a link an agent put beside the repo, and take in a folder it renamed | no pattern: only the folders named as arguments; `setfacl -R -P`; a link is refused |
+| 7.3 | `awayteam.sh` gives the agents `rwx` on the parent folder of every repo: they can rename or replace anything in it | sticky bit on the parent (adding stays, renaming and removing what others own does not); repo paths must be absolute and not directly under `/`; what is left is B8 |
+| 7.4 | `awayteam.sh`, as root: `chown` and `chmod` over `status/*.json` follow a link in a folder the agents write | only the files copied in this run get owner and mode, as they are created (`install -T`), and no link is touched |
+| 7.5 | `send` and the watcher trust a terminal address for ever, though hc gives addresses out again: text for an agent can land in a shell, and a shell's screen go to a coordinator | `same`: before a send and before a screen is read, the terminal must carry the agent's labels and (where noted) its time of creation; else the agent counts as ended |
+| 7.6 | an id refused as invalid is still the ledger key and is typed back in full; task and `to` are echoed raw | a hash as key; ids, tasks and names quoted and cut in answers; in an agent's answer passed on, a line starting with `[Striker]` is quoted |
+| 7.7 | status and agents folders are read without telling files from links and pipes, into buffers without end | `find -type f` with a size limit; `hc.Exec` stops a call at 64 MB of output |
+| 7.8 | nothing bounds what one status file makes serve start | at most twelve running task agents per change; the 90 s wait in the loop is B9 |
+| 7.9 | a result that cannot be delivered once ends its watch for good | a coordinator that is gone is told from a delivery that failed; the latter is tried again with growing pauses, for a day |
+| 7.10 | a failure of hc itself uses up the request id, and the answer is sent once without looking at the result | hc failing before anything was started: nothing recorded, tried again next tick; an answer stays in the ledger until it has arrived (an hour at most) |
+| 7.11 | two serves run two relays on one ledger; the relay starts before the port is bound | `relay.lock`, and the port first (done with Task 6's serve changes) |
+| 7.12 | a status file not changed for a day is no longer read, with its open requests | every file counts; only changed ones are read again |
+| 7.13 | an hc error prints the whole command line: a failed `hc run` hands the task prompt to whoever is told | `argLine`: each argument to its first line and 80 characters; the 32,767 character limit of Windows is B11 |
+| 7.14 | the LaunchAgent's PATH names `/srv/homebrew/bin` | `/opt/homebrew/bin` |
+| 7.15 | after `Stop-ScheduledTask` serve lives on without its console; every hc and git it starts fails with 0xC0000142 | reproduced with a test serve; serve ends when the console host that started it ends (B5) |
+| 7.16 | a coordinator that starts in front of a dialog is reported to the relayed lead as refused, with command lines it cannot run; a retry is refused too | the request counts as carried out; the brief is owed and sent once the coordinator is ready |
+| 7.17 | the ledger is written after the action: a serve killed in between carries the request out again; SIGTERM is not handled | `pending` entry before the action, `Resume` tells the requester of a request cut short; SIGTERM ends serve |
+| 7.18 | a relayed dispatch reads the whole OpenSpec store of the worktree through `sudo cat`, file by file | `openspec.ReadChange`: three files |
+| 7.19 | every tick reads every status file; `status.Build` reads them again and asks hc once per repo | the relay reads changed files only; `status.Build` left as it is (design, "Not done") |
+| 7.20 | a watch never ends for a machine hc no longer reaches; `notFound` wants hc's JSON to be all of stderr | pauses grow to five minutes, the watch is given up after a day; hc's line is found among others |
+| 7.21 | `install-statusline` writes the program's path without quotes | quoted when it holds a space |
+| 7.22 | `install.ps1` writes the user PATH back with its `%VAR%` entries expanded | read and written as stored |
+| 7.23 | `awayteam.sh` gives default ACLs to the agents only: the owner cannot write what they create | the owner gets the same ACLs |
+| 7.24 | the guard lets a cross-site GET through and refuses other loopback addresses | closed with 6.26 |
+| 7.25 | two fleet entries of one name: a request checked for one is carried out for the other | `fleet.Load` refuses the file |
+| 7.26 | a dispatch reads the change's metadata in the lead's main checkout, which may have another branch checked out | the change's own worktree is found by its branch when the main checkout does not hold the change |
+| 7.27 | a role may begin with `-` and reads as an option of `hc run` | words joined by single hyphens |
+| 7.28 | (found while reproducing 7.15) `/crew` answers with an empty crew when hc fails | the answer carries `error`; the mod keeps what it showed (Task 8) |
+| 7.29 | (B1) `start-lead` for a local repo builds a broken status file path | `lead.StatusFile`, worked out before any space is opened |
+
+Files: `striker/internal/hc/hc.go`, `relay/` (`requests.go`, `act.go`, `watch.go`, `relay.go`, `ledger.go`),
+`coord/coord.go`, `coord/agents-relayed.md`, `dispatch/dispatch.go`, `fleet/fleet.go`, `crew/crew.go`,
+`lead/lead.go`, `cmd/striker/` (`main.go`, new `console_windows.go`, `console_other.go`),
+`striker/setup/awayteam.sh`, `striker/launchd/…plist`, `install.ps1`, the docs pages on the relay, security, the
+CLI, the status file, install and the remote machine, `docs-site/demo/README.md`, `BUGS.md`; tests beside the Go
+files.
+
+1. Tests first for each row that is Go: the error text of a failed call and the output limit (a helper process
+   that prints without end), ids and keys, the reader's memory, `pending` and `Resume`, answers repeated until
+   they arrive, a request kept open while hc fails, the limit of agents, a send refused for every kind of other
+   terminal at the address, a watch that reports such a terminal as ended without reading its screen, results
+   told again until they arrive, quoted lines, growing pauses, the brief that follows, the worktree found by its
+   branch, duplicate names, roles, the status line command, the crew's `error`.
+2. 7.15 on this computer: a test serve under `conhost.exe --headless` on another port, the console host
+   stopped. Before the fix the serve lived on and its git calls failed; after it the serve ends within a
+   second, and a serve started directly keeps running after its shell is gone.
+3. Not run here: `awayteam.sh` (it needs root on a remote machine) and `install.ps1`'s PATH handling (it writes
+   the person's environment). Both are read through line by line instead; the person runs them.
 
 ### Task 8: Review findings: the mod
 

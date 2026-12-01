@@ -41,7 +41,9 @@ func labels(role, taskLabel, topic, repo string) []string {
 	return a
 }
 
-var roleRe = regexp.MustCompile(`^[a-z0-9-]+$`)
+// A role is words of lower-case letters and digits joined by single hyphens. It never begins with a hyphen:
+// the role is the start of the value after `hc run --name`, and `--bg-1` there would read as an option.
+var roleRe = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
 // ValidRole reports whether role is usable in a terminal name and label.
 func ValidRole(role string) bool { return roleRe.MatchString(role) }

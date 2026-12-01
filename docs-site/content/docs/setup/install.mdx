@@ -66,16 +66,18 @@ is.
   stops, and logs to `~/Library/Logs/striker.log`.
 - Windows: a hidden scheduled task `Striker` runs `striker.exe serve` at logon inside a console without a window
   (`conhost --headless`), so closing a window can never stop it. It is restarted up to three times a minute
-  apart if it fails. The installer starts it right away.
+  apart if it fails. The installer starts it right away. Stopping the task (`Stop-ScheduledTask -TaskName
+  Striker`) stops serve with it; `Start-ScheduledTask` starts it again.
 
 ## What `striker serve` does
 
-`striker serve` listens on **`127.0.0.1:7522`**, on the loopback interface only; it refuses any other address
-and answers `403` to requests whose `Host` is not `127.0.0.1` or `localhost` on that port, so no web page can
-reach it through DNS tricks. It:
+`striker serve` listens on **`127.0.0.1:7522`**, on the loopback interface only; it refuses any other address.
+It answers `403` to requests whose `Host` is not `127.0.0.1` or `localhost` on that port, and to requests a
+browser marks as coming from another site, so no web page can read it through DNS tricks or make it work by
+pointing an image at it. It:
 
-- builds the fleet status (the same JSON as `striker status`) every 20 seconds and serves it at `/status`; the
-  LCARS board reads it there;
+- builds the fleet status (the same JSON as `striker status`) every 20 seconds while someone asks for it and
+  serves it at `/status`; the LCARS board reads it there;
 - serves the crew list at `/crew` and the data of the bridge views;
 - every 10 seconds, carries out the requests that agents without `hc` write into their status files (see
   [The relay](/docs/relay)).

@@ -146,7 +146,7 @@ func run(args []string) int {
 		}
 		uh, _ := os.UserHomeDir()
 		path := filepath.Join(uh, ".claude", "settings.json")
-		changed, err := statusline.Install(path, filepath.ToSlash(exe)+" statusline")
+		changed, err := statusline.Install(path, statuslineCommand(exe))
 		if err != nil {
 			return fail(err)
 		}
@@ -159,6 +159,17 @@ func run(args []string) int {
 	}
 	fmt.Fprint(os.Stderr, usage)
 	return 2
+}
+
+// statuslineCommand is the command line Claude runs for its status line: this program with `statusline`. Claude
+// hands the line to a shell, which splits it at spaces, so a path with a space (a user folder with two names)
+// goes in double quotes.
+func statuslineCommand(exe string) string {
+	p := filepath.ToSlash(exe)
+	if strings.ContainsAny(p, " \t") {
+		p = `"` + p + `"`
+	}
+	return p + " statusline"
 }
 
 const startCoordinatorUsage = `usage: striker start-coordinator <repo> <change>
@@ -608,6 +619,7 @@ func runServe(c hc.Client, fleetPath string, args []string) int {
 	// SIGTERM is how launchd and systemd stop a service: end as on Ctrl-C, not in the middle of a request.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	ctx = withConsoleHost(ctx) // Windows: stopping the scheduled task stops serve
 	go s.Run(ctx)
 	if *noRelay {
 		fmt.Fprintln(os.Stderr, "striker: relay off (--no-relay)")

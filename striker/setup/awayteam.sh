@@ -5,6 +5,12 @@
 # Idempotent: running it again changes nothing that is already in place.
 #   sudo bash awayteam.sh <owner> <repo path>...
 #   e.g. sudo bash awayteam.sh you /srv/alpha /srv/beta
+# A worktree the owner made (not the agents, whose worktrees are theirs anyway) is named like a repo:
+#   sudo bash awayteam.sh you /srv/alpha /srv/alpha-rb
+#
+# The script runs as root over folders the agents can write. It therefore never follows a link there and never
+# acts on a name it did not get from its arguments: an agent could put a link or a renamed folder where a
+# pattern would find it.
 set -euo pipefail
 
 AGENT=awayteam
@@ -15,6 +21,13 @@ shift
 REPOS=("$@")
 [ "$OWNER" != root ] && [ "$OWNER" != "$AGENT" ] || { echo "the owner must be a normal user: $usage" >&2; exit 1; }
 id "$OWNER" >/dev/null 2>&1 || { echo "owner $OWNER does not exist" >&2; exit 1; }
+for repo in "${REPOS[@]}"; do
+  case "$repo" in
+    /*/*) ;;
+    *) echo "not a repo path: $repo (give the full path, like /srv/alpha)" >&2; exit 1 ;;
+  esac
+  [ -d "$repo" ] && [ ! -L "$repo" ] || { echo "not a folder (or a link): $repo" >&2; exit 1; }
+done
 STATUS=/var/lib/striker/status
 AGENTS=/var/lib/striker/agents
 OLD_STATUS=/home/$OWNER/.striker/status
@@ -31,18 +44,22 @@ fi
 if getent group docker >/dev/null; then usermod -aG docker "$AGENT"; fi
 if id -nG "$AGENT" | tr ' ' '\n' | grep -qx sudo; then gpasswd -d "$AGENT" sudo; fi
 
-# the repos and their worktrees (<repo>-<change>): rwX for awayteam, now and for new files; owners stay
+# the repos (and the worktrees named like repos): rwX for awayteam and for the owner, now and for new files, so
+# each can work on what the other made (the owner's git pull writes into folders an agent's commit created);
+# owners stay. -P: no link is followed, neither the folder itself nor one inside it.
 for repo in "${REPOS[@]}"; do
-  for dir in "$repo" "$repo"-*; do
-    [ -d "$dir" ] || continue
-    setfacl -R -m "u:$AGENT:rwX" "$dir"
-    find "$dir" -type d -exec setfacl -m "d:u:$AGENT:rwX" {} +
-    echo "acl $dir"
-  done
+  setfacl -R -P -m "u:$AGENT:rwX" -m "u:$OWNER:rwX" "$repo"
+  find -P "$repo" -type d -exec setfacl -m "d:u:$AGENT:rwX" -m "d:u:$OWNER:rwX" {} +
+  echo "acl $repo"
 done
-# new worktrees are made next to the repos, in their parent folders
+# New worktrees are made next to the repos (<repo>-<change>), so the agents may add entries to the parent
+# folders. The sticky bit keeps that to adding: what others own there (another tool under /opt, another repo)
+# they can neither rename nor remove.
 for repo in "${REPOS[@]}"; do
-  setfacl -m "u:$AGENT:rwx" "$(dirname "$repo")"
+  parent=$(dirname "$repo")
+  setfacl -m "u:$AGENT:rwx" "$parent"
+  chmod +t "$parent"
+  echo "parent $parent: $AGENT may add worktrees (sticky: nothing else there can be renamed or removed by it)"
 done
 
 # git refuses repos owned by someone else unless they are safe
@@ -59,12 +76,13 @@ done
 install -d -o "$OWNER" -g "$AGENT" -m 2775 "$STATUS"
 setfacl -m "d:g:$AGENT:rwX" -m "d:u:$OWNER:rwX" "$STATUS"
 if [ -d "$OLD_STATUS" ]; then
+  # Only the files copied now get their owner and mode set, each as it is created. The folder is writable for
+  # the agents: a chown or chmod over everything in it would follow a link one of them put there.
   for f in "$OLD_STATUS"/*.json; do
-    [ -e "$f" ] || continue
-    [ -e "$STATUS/$(basename "$f")" ] || cp -p "$f" "$STATUS/"
+    [ -f "$f" ] && [ ! -L "$f" ] || continue
+    t=$STATUS/$(basename "$f")
+    [ -e "$t" ] || [ -L "$t" ] || install -o "$OWNER" -g "$AGENT" -m 0664 -T "$f" "$t"
   done
-  chown "$OWNER:$AGENT" "$STATUS"/*.json 2>/dev/null || true
-  chmod g+rw "$STATUS"/*.json 2>/dev/null || true
   echo "status files copied to $STATUS (the old ones stay in $OLD_STATUS)"
 fi
 

@@ -133,6 +133,77 @@ own pages pass. The mod and curl send no such header. The guard also accepts the
 Left as it is: the task texts of archived changes travel with every `/repo` answer (about 120 of 160 kB for this
 repo). The PLAN of a finished change shows its steps from them, and the answer never leaves the loopback.
 
+## What the review changed in fleet and relay
+
+`plan.md` (Task 7) lists the 29 findings. What the relay promises, and how it now keeps it:
+
+**A request is carried out once, also across a kill.** The ledger got its entry after the action, so a serve
+that was stopped in between (every `install.ps1` stops it hard) carried the request out again: a second
+implementer in the same worktree. The entry is now written first, as `pending`. A serve that finds a pending
+entry at its start does not guess: it tells the requester that the request was cut short and that it does not
+know whether it took effect, and the requester decides. Carrying it out again was the alternative; it is wrong
+exactly when it matters (the agent runs).
+
+**An answer arrives, or Striker keeps trying.** Relayed agents end their turn after writing a request and wait
+for Striker's message. That message was sent once, and a failure of `hc send` (the requester sat in front of a
+dialog, hc had a bad moment) lost it: the agent waited for ever. The answer now stays in the ledger entry until
+it has been delivered, and every tick sends what is open, for an hour. The same for a task agent's result: a
+coordinator that is gone ends the watch, as before; a delivery that failed does not, it is tried again with
+pauses growing from ten seconds to five minutes, for a day. And when hc fails before anything was started
+(Striker cannot even ask whether the coordinator runs), nothing is recorded: the id is not used up for a fault
+the requester did not cause, and the next tick tries again.
+
+**A coordinator that starts in front of a dialog is started.** The first start in a new worktree shows Claude's
+trust question; `coord.Start` then returned "not ready" with command lines for a human at a shell, and the relay
+passed that on to a lead that has no shell with hc, as a refusal. A retry was refused too (the coordinator
+exists). Now the request counts as carried out, the lead is told that the coordinator waits for the human, the
+board shows the coordinator as blocked, and the relay sends the brief by itself once the terminal is neither
+blocked nor working.
+
+**Text goes to the agent, not to its address.** hc numbers terminals anew after a machine restarted. The ledger
+kept addresses for ever: a `send` could type a coordinator's text into whatever had the address now (a shell of
+the person), and the watcher could pass that terminal's screen to a coordinator. Before a send and before a
+screen is read, Striker now asks hc whether the terminal carries the labels it started the agent with (task,
+role, change) and, where it noted that, was made at the same time. If not, the agent has ended.
+
+**What an agent wrote cannot pass for Striker's word.** The briefs take a `[Striker]` message that quotes the
+human's answer for an approval. Three ways led agent text behind `[Striker]`: a request id (typed back in full
+when refused, line breaks and all), a task or terminal name in a refusal, and a task agent's last answer passed
+on to its coordinator. Ids and names are now quoted and cut short (an invalid id is kept in the ledger as a
+hash), and a line of an agent's answer that begins with `[Striker]` is passed on with a quote mark in front; the
+coordinator's brief says that nothing after the first sentence of such a message is an approval. A coordinator's
+text to its own task agent is left as it is: the coordinator decides for its task agents anyway.
+
+**Status files are read when they change, however old they are.** The relay listed the files changed within a
+day and read each of them on every tick: a request written on Friday was never seen on Monday, and a folder
+with one file per change ever worked on cost one hc call per file every ten seconds. It now lists all plain
+files with time and size (one call per machine) and reads the ones that changed.
+
+**serve ends with its task on Windows.** The scheduled task runs `conhost.exe --headless striker.exe serve`, and
+stopping the task ends only the console host. The serve left behind held its port, so a restarted task could
+not listen, and every hc and git it started ended with 0xC0000142: they are console programs and their console
+was gone. Reproduced with a test serve, then fixed where it starts: serve watches the console host that started
+it and ends with it. Starting the children with a console of their own was the alternative; it would keep a
+serve running that nobody can stop through its task.
+
+**The setup script trusts nothing in folders the agents write.** `awayteam.sh` runs as root and is run again
+after every new repo. It walked a pattern beside each repo and changed owners and modes of everything in the
+status folder; in both places an agent could put a link and have root act on its target. It now touches only
+what its arguments name, follows no link, and sets owner and mode only on the files it creates itself. The
+agents still need to add worktrees beside the repos; the sticky bit on that folder takes the renaming and
+replacing of other entries away from them. What that leaves is B8.
+
+Weighed and left, each recorded in `BUGS.md`:
+
+- Worktrees in a folder of the agents' own instead of beside the repo (B8): right, but it moves folders on the
+  person's remote machine and changes `fleet.json`; that is the person's call.
+- Starting coordinators outside the relay loop (B9): the loop is serial on purpose (the ledger and the order of
+  a file's requests); taking one action out of it needs more than this review should change unasked.
+- One user for all agents of a machine (B10): the checks rest on which file a request stands in, and the system
+  does not keep agents out of each other's files. Separate users per repo would; that is a new setup.
+- Reading status files as the fleet user (`sudo … head -c`) instead of as the person: with `-type f`, a size
+  limit and the output cap, what is left is a file swapped between listing and reading.
+
 ## Themes
 
 **What "theme" means here.** The frame's colours and fonts: which hue stands for frame, alert, working, done and so

@@ -105,28 +105,68 @@ type waitResult struct {
 	Turn     int     `json:"turn"`
 }
 
+// unreachableFor is how long a watch goes on asking for an agent hc cannot
+// reach (its machine is off, renamed or taken out of hc) before it gives up.
+const unreachableFor = 24 * time.Hour
+
 func (w *Watcher) watch(ctx context.Context, addr string) {
 	var (
 		blockedTold bool      // this blockade was reported
 		staleSince  time.Time // first wait that brought only a delivered turn
 		staleTold   bool
+		failSince   time.Time // first of the waits in a row that hc could not carry out
+		fails       int
 	)
+	var (
+		undelivered      int       // results in a row that did not reach the coordinator
+		undeliveredSince time.Time // the first of them
+	)
+	// told sends the result and closes the entries. A message that did not get through (hc failed, the
+	// coordinator took none because it is blocked) leaves them open: after a pause, longer each time, the next
+	// wait brings the same result again. After unreachableFor nobody is told any more.
+	told := func(since time.Time, text string, turn int) {
+		if w.finish(addr, since, text, turn) {
+			undelivered, undeliveredSince = 0, time.Time{}
+			return
+		}
+		if undeliveredSince.IsZero() {
+			undeliveredSince = time.Now()
+		}
+		if time.Since(undeliveredSince) >= unreachableFor {
+			w.giveUp(addr, errors.New("der Koordinator nahm das Ergebnis nicht an"))
+			return
+		}
+		undelivered++
+		w.pauseFor(ctx, backoff(w.pauseTime(), undelivered))
+	}
 	for w.more(ctx, addr) {
 		since := time.Now()
 		res, err := w.wait(addr)
 		if ctx.Err() != nil {
 			continue // more ends it
 		}
+		if err == nil || notFound(err) {
+			failSince, fails = time.Time{}, 0
+		}
 		stale := false
 		switch {
 		case err != nil:
 			// Only hc's own word that the terminal does not exist ends the
-			// watch; a lost connection to the machine is waited out.
+			// watch; a lost connection to the machine is waited out, with
+			// longer and longer pauses and not for ever.
 			if notFound(err) {
-				w.finish(addr, since, "ist beendet.", 0)
-			} else {
-				w.pause(ctx)
+				told(since, "ist beendet.", 0)
+				break
 			}
+			if failSince.IsZero() {
+				failSince = time.Now()
+			}
+			if time.Since(failSince) >= unreachableFor {
+				w.giveUp(addr, err)
+				break
+			}
+			fails++
+			w.pauseFor(ctx, backoff(w.pauseTime(), fails))
 		case res.Reason == "timeout":
 			blockedTold = false // it worked all along: a blockade later is a new one
 		case res.Reason == "exit":
@@ -134,7 +174,7 @@ func (w *Watcher) watch(ctx context.Context, addr string) {
 			if res.ExitCode != nil {
 				text = fmt.Sprintf("ist beendet (exit %d).", *res.ExitCode)
 			}
-			w.finish(addr, since, text, res.Turn)
+			told(since, text, res.Turn)
 		case res.Status != nil && *res.Status == "done":
 			blockedTold = false
 			if last := w.lastTurn(addr); last > 0 && res.Turn <= last {
@@ -151,11 +191,18 @@ func (w *Watcher) watch(ctx context.Context, addr string) {
 				w.pause(ctx)
 				break
 			}
-			w.finish(addr, since, "ist fertig. Seine letzte Antwort: "+LastAnswer(w.screen(addr)), res.Turn)
+			if w.other(addr) {
+				told(since, "ist beendet.", res.Turn) // another terminal has its address now: none of its screen
+				break
+			}
+			told(since, "ist fertig. Seine letzte Antwort: "+quoted(LastAnswer(w.screen(addr))), res.Turn)
 		case res.Status != nil && *res.Status == "blocked":
+			if w.other(addr) {
+				told(since, "ist beendet.", res.Turn)
+				break
+			}
 			if !blockedTold {
-				w.tell(addr, "wartet auf eine Eingabe: "+tail(lines(w.screen(addr))))
-				blockedTold = true
+				blockedTold, _ = w.tell(addr, "wartet auf eine Eingabe: "+quoted(tail(lines(w.screen(addr)))))
 			}
 			if w.untilUnblocked(ctx, addr) {
 				blockedTold = false
@@ -166,6 +213,67 @@ func (w *Watcher) watch(ctx context.Context, addr string) {
 		if !stale {
 			staleSince, staleTold = time.Time{}, false
 		}
+	}
+}
+
+// backoff is the pause after the n-th failure in a row: base, doubled each
+// time, at most five minutes.
+func backoff(base time.Duration, n int) time.Duration {
+	const max = 5 * time.Minute
+	d := base
+	for i := 1; i < n && d < max; i++ {
+		d *= 2
+	}
+	if d > max {
+		d = max
+	}
+	return d
+}
+
+// quoted is text an agent wrote (its answer, its screen), made safe to stand
+// in a message that begins with "[Striker]": a line of it that itself begins
+// with "[Striker]" gets a quote mark in front. The leads' and coordinators'
+// briefs take a "[Striker]" message that cites the person's answer for an
+// approval; a task agent must not be able to write one into its own answer.
+func quoted(text string) string {
+	ls := strings.Split(text, "\n")
+	for i, l := range ls {
+		if strings.HasPrefix(strings.TrimLeft(l, " \t>"), "[Striker]") {
+			ls[i] = "> " + l
+		}
+	}
+	return strings.Join(ls, "\n")
+}
+
+// other reports whether the terminal at addr is surely not the watched agent
+// any more (see same). When hc cannot say, it is taken for the agent.
+func (w *Watcher) other(addr string) bool {
+	key, e, ok := w.current(addr)
+	if !ok {
+		return false
+	}
+	file, ok := keyFile(key)
+	if !ok {
+		return false
+	}
+	is, err := same(w.C, file, e)
+	return err == nil && !is
+}
+
+// giveUp ends the watches of addr without a result: hc could not reach it
+// for unreachableFor.
+func (w *Watcher) giveUp(addr string, err error) {
+	for k, e := range w.L.Snapshot() {
+		if open(e) && e.Address == addr {
+			e.Watch = false
+			w.L.Put(k, e)
+		}
+	}
+	if serr := w.L.Save(); serr != nil && w.Logf != nil {
+		w.Logf("relay: Ledger nicht gespeichert: %v", serr)
+	}
+	if w.Logf != nil {
+		w.Logf("relay: %s seit %s nicht erreichbar, nicht mehr beobachtet: %v", addr, unreachableFor, err)
 	}
 }
 
@@ -185,12 +293,18 @@ func notFound(err error) bool {
 	if !errors.As(err, &xe) {
 		return false
 	}
-	var v struct {
-		Error struct {
-			Kind string `json:"kind"`
-		} `json:"error"`
+	// hc's word is one line of JSON; ssh or the shell may have put a line of their own before it
+	for _, l := range strings.Split(xe.Stderr, "\n") {
+		var v struct {
+			Error struct {
+				Kind string `json:"kind"`
+			} `json:"error"`
+		}
+		if json.Unmarshal([]byte(strings.TrimSpace(l)), &v) == nil && strings.EqualFold(v.Error.Kind, "not_found") {
+			return true
+		}
 	}
-	return json.Unmarshal([]byte(strings.TrimSpace(xe.Stderr)), &v) == nil && v.Error.Kind == "not_found"
+	return false
 }
 
 // more reports whether addr still has an open entry; if not (or ctx is
@@ -225,11 +339,16 @@ func (w *Watcher) wait(addr string) (waitResult, error) {
 	return res, nil
 }
 
-func (w *Watcher) pause(ctx context.Context) {
-	d := w.Pause
-	if d == 0 {
-		d = 10 * time.Second
+func (w *Watcher) pauseTime() time.Duration {
+	if w.Pause == 0 {
+		return 10 * time.Second
 	}
+	return w.Pause
+}
+
+func (w *Watcher) pause(ctx context.Context) { w.pauseFor(ctx, w.pauseTime()) }
+
+func (w *Watcher) pauseFor(ctx context.Context, d time.Duration) {
 	select {
 	case <-ctx.Done():
 	case <-time.After(d):
@@ -289,35 +408,45 @@ func (w *Watcher) current(addr string) (string, Entry, bool) {
 	return key, entry, found
 }
 
-// tell sends the coordinator of addr "[Striker] <name> (<addr>) <text>";
-// false if the coordinator is gone.
-func (w *Watcher) tell(addr, text string) bool {
+// tell sends the coordinator of addr "[Striker] <name> (<addr>) <text>".
+// delivered: it got the message. gone: there is no coordinator to tell any
+// more. Neither: hc failed or the coordinator took no message now (it is
+// blocked); a later try may get through.
+func (w *Watcher) tell(addr, text string) (delivered, gone bool) {
 	key, e, ok := w.current(addr)
 	if !ok {
-		return false
+		return false, true
 	}
 	file, ok := keyFile(key)
 	if !ok {
-		return false
+		return false, true
 	}
 	to, err := coordinator(w.C, file)
-	if err != nil || to == "" {
-		return false
+	if err != nil {
+		return false, false
+	}
+	if to == "" {
+		return false, true
 	}
 	who := addr
 	if e.Name != "" {
 		who = e.Name + " (" + addr + ")"
 	}
-	return w.C.Send(to, lead.Message(who+" "+text)) == nil
+	return w.C.Send(to, lead.Message(who+" "+text)) == nil, false
 }
 
 // finish tells the coordinator the agent's result and closes the entries of
 // addr written before the wait that brought it began (a send that came in
 // meanwhile stays open: its answer is the next turn). Delivered if the
 // coordinator got it; if it is gone, nobody is left to tell and the watch
-// stops.
-func (w *Watcher) finish(addr string, since time.Time, text string, turn int) {
-	delivered := w.tell(addr, text)
+// stops. If the message did not get through for another reason, the entries
+// stay open and finish returns false: the result is not lost, the next wait
+// brings it again.
+func (w *Watcher) finish(addr string, since time.Time, text string, turn int) bool {
+	delivered, gone := w.tell(addr, text)
+	if !delivered && !gone {
+		return false
+	}
 	for k, e := range w.L.Snapshot() {
 		if !open(e) || e.Address != addr || e.At.After(since) {
 			continue
@@ -332,17 +461,14 @@ func (w *Watcher) finish(addr string, since time.Time, text string, turn int) {
 	if err := w.L.Save(); err != nil && w.Logf != nil {
 		w.Logf("relay: Ledger nicht gespeichert: %v", err)
 	}
+	return true
 }
 
-// keyFile is the status file of a ledger key <machine>|<file>|<id> (its
-// path is only the file name, enough for File.Key and the requester).
+// keyFile is the coordinator's status file of a ledger key
+// <machine>|<file>|<id> (a watched agent's entry is always in one).
 func keyFile(key string) (File, bool) {
-	parts := strings.SplitN(key, "|", 3)
-	if len(parts) != 3 || !strings.Contains(parts[1], "--") {
-		return File{}, false
-	}
-	repo, change := splitName(parts[1])
-	return File{Machine: parts[0], Path: parts[1], Repo: repo, Change: change}, true
+	f, ok := fileOfKey(key)
+	return f, ok && f.Change != ""
 }
 
 // LastAnswer is the agent's last answer on screen: the lines from the last

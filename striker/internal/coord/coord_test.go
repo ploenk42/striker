@@ -322,6 +322,24 @@ func TestFindWorktree(t *testing.T) {
 	if _, err := FindWorktree(hc.Client{R: f}, fl, "alpha", "nope"); err == nil || !strings.Contains(err.Error(), "nope") {
 		t.Fatalf("unknown change: %v", err)
 	}
+
+	// The main checkout has another branch checked out and does not hold the change's folder. The change's
+	// own worktree is still found: the one that holds the folder and has the branch it names checked out
+	// (another change's worktree holds the folder too, with its own branch).
+	delete(f.out, as+"cat /srv/alpha/openspec/changes/om/.openspec.yaml")
+	f.out[as+"git -C /srv/alpha worktree list --porcelain"] = "worktree /srv/alpha\nbranch refs/heads/hotfix\n\n" +
+		"worktree /srv/alpha-x\nbranch refs/heads/x\n\nworktree /srv/alpha-om\nbranch refs/heads/om\n"
+	f.out[as+"cat /srv/alpha-x/openspec/changes/om/.openspec.yaml"] = "x-branch: om\n"
+	f.out[as+"cat /srv/alpha-om/openspec/changes/om/.openspec.yaml"] = "x-branch: om\n"
+	p, err = FindWorktree(hc.Client{R: f}, fl, "alpha", "om")
+	if err != nil || p.Worktree != "/srv/alpha-om" || p.User != "awayteam" {
+		t.Fatalf("main checkout on another branch: %+v %v", p, err)
+	}
+	// without such a worktree the error stays the one about the change
+	f.out[as+"git -C /srv/alpha worktree list --porcelain"] = "worktree /srv/alpha\nbranch refs/heads/hotfix\n\nworktree /srv/alpha-x\nbranch refs/heads/x\n"
+	if _, err := FindWorktree(hc.Client{R: f}, fl, "alpha", "om"); err == nil || !strings.Contains(err.Error(), "om") {
+		t.Fatalf("no own worktree: %v", err)
+	}
 }
 
 type fakeGit struct{ out map[string]string }

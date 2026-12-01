@@ -140,8 +140,52 @@ func TestHelperProcess(t *testing.T) {
 		os.Exit(3)
 	case "sleep":
 		time.Sleep(10 * time.Second)
+	case "spew": // prints without end, like a file that is a device
+		chunk := []byte(strings.Repeat("x", 64<<10))
+		for {
+			if _, err := os.Stdout.Write(chunk); err != nil {
+				os.Exit(1)
+			}
+		}
 	}
 	os.Exit(0)
+}
+
+// A call that prints without end is stopped at maxOutput instead of filling memory until its timeout.
+func TestExecStopsEndlessOutput(t *testing.T) {
+	old := maxOutput
+	maxOutput = 1 << 20
+	defer func() { maxOutput = old }()
+	start := time.Now()
+	out, err := helperExec(t, 30*time.Second).Run("-test.run=TestHelperProcess", "--", "spew")
+	if err == nil || !strings.Contains(err.Error(), "more than 1 MB of output") || len(out) != 0 {
+		t.Fatalf("got %d bytes, %v", len(out), err)
+	}
+	if time.Since(start) > 10*time.Second {
+		t.Fatal("waited for the timeout instead of stopping the child")
+	}
+}
+
+// An error names the call, not the text it carried: a prompt or brief is cut to its first line.
+func TestExecErrorShortensArguments(t *testing.T) {
+	prompt := "Du bist der implementer für Task 2.\n\n### Task 2: secret steps\n" + strings.Repeat("step ", 400)
+	e := &ExecError{Args: []string{"run", "--on", "remote1", "--name", "implementer-2", "--", "sh", "-lc", prompt}, Err: errors.New("exit status 1"), Stderr: "parent ended\nmore"}
+	msg := e.Error()
+	if strings.Contains(msg, "secret steps") || len(msg) > 300 {
+		t.Fatalf("the prompt is in the message (%d bytes): %s", len(msg), msg)
+	}
+	for _, want := range []string{"hc run --on remote1 --name implementer-2 -- sh -lc Du bist der implementer für Task 2.…", ": exit status 1: parent ended"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("message lacks %q: %s", want, msg)
+		}
+	}
+	long := &ExecError{Args: []string{"send", "t1", strings.Repeat("ä", 500)}, Err: errors.New("x")}
+	if got := long.Error(); !strings.Contains(got, strings.Repeat("ä", 80)+"… ") && !strings.Contains(got, strings.Repeat("ä", 80)+"…:") {
+		t.Errorf("long argument not cut at 80 characters: %s", got)
+	}
+	if got := argLine([]string{"ls", "--json"}); got != "ls --json" {
+		t.Errorf("short call changed: %q", got)
+	}
 }
 
 func TestExecNonZeroCarriesStderr(t *testing.T) {
