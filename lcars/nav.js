@@ -56,7 +56,8 @@ export const isArchiveDate = (d) => /^\d{4}-\d{2}-\d{2}$/.test(String(d ?? ""));
 export function repoRelative(path, top = "") {
   if (typeof path !== "string" || !path.trim() || hasScheme(path.trim())) return null;
   let p = normPath(path);
-  if (isAbsolute(path.trim())) {
+  // judged as it will be used: `\docs\x.md` is "/docs/x.md" once its slashes are turned, and that is absolute
+  if (isAbsolute(p)) {
     const t = normPath(top).replace(/\/+$/, "");
     if (!t) return null;
     const drive = /^[A-Za-z]:/.test(t);
@@ -66,6 +67,21 @@ export function repoRelative(path, top = "") {
   }
   if (!p || !isMarkdown(p) || p.split("/").includes("..")) return null;
   return p;
+}
+
+// The worktree top a folder lies in: the deepest of `tops` that is the folder itself or holds it, else the folder
+// as it is. A space's terminal that stands in a subfolder is still in the same place. Paths with a drive letter
+// are compared without case.
+export function topOf(cwd, tops) {
+  const norm = (p) => String(p ?? "").replace(/\\/g, "/").replace(/\/+$/, "");
+  const fold = (p) => (/^[A-Za-z]:/.test(p) ? p.toLowerCase() : p);
+  const c = fold(norm(cwd));
+  let best = null, bestLen = -1;
+  for (const t of arr(tops)) {
+    const n = fold(norm(t));
+    if (n && (c === n || c.startsWith(`${n}/`)) && n.length > bestLen) { best = t; bestLen = n.length; }
+  }
+  return best ?? cwd;
 }
 
 // --- places ---
@@ -144,9 +160,6 @@ export function firstFile(ctx, ov, plan = null) {
   if (ctx?.kind === "change") return (files.find((f) => f.label === "DESIGN") ?? files[0])?.file ?? null;
   return files[0]?.file ?? null;
 }
-
-// The file a place shows in SPEC: the picked one, else the context's first.
-export const placeFile = (place, ov, plan = null) => place?.file ?? firstFile(place?.ctx, ov, plan);
 
 // The plan text PLAN shows beside the tasks: an OpenSpec change's plan.md, a legacy plan's own file (/repo's
 // `plan.plan`); null when a legacy plan names none.

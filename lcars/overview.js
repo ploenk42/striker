@@ -4,7 +4,7 @@
 // carry a `kind`.
 
 import { ROLE, WORD } from "./palette.js";
-import { visionSpecs } from "./nav.js";
+import { visionSpecs, isArchiveDate } from "./nav.js";
 
 const up = (s) => String(s ?? "").toUpperCase();
 const arr = (x) => (Array.isArray(x) ? x : []);
@@ -122,20 +122,41 @@ export function interruptedText(change, plan) {
   return last ? `INTERRUPTED · LAST DONE ${last.id} ${up(last.title)}` : `INTERRUPTED AT TASK ${at}`;
 }
 
+// Follows the fenced code blocks of a text read line by line, by the rule Striker reads Markdown with
+// (internal/md): a block opens with three or more backticks or tildes, at any indentation, and closes with a line
+// of at least as many of the same mark and nothing else, so a block can quote shorter fences. A backtick fence has
+// no backtick after it on its line (that would be inline code). The returned function takes the next line and
+// says whether it belongs to a block (the fence lines too).
+export function fences() {
+  let mark = "", n = 0;
+  return (line) => {
+    const m = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(line);
+    if (n) {
+      if (m && m[1][0] === mark && m[1].length >= n && !m[2].trim()) { mark = ""; n = 0; }
+      return true;
+    }
+    if (m && !(m[1][0] === "`" && m[2].includes("`"))) { mark = m[1][0]; n = m[1].length; return true; }
+    return false;
+  };
+}
+
 // A task's steps from its plan text: the top-level "- [ ]" / "- [x]" lines, or numbered "1." lines (no tick of
-// their own: `done` is null), each with the indented lines under it (`md`). What stands in a code block that
-// starts at the margin is text, never a step.
+// their own: `done` is null), each with the indented lines under it (`md`). A code block is never a step: one
+// indented under a step is that step's text, one at the margin belongs to no step.
 export function taskSteps(body) {
   const out = [];
   let cur = null;
-  let fence = null; // the mark of the open code block
+  const inBlock = fences();
+  let was = false, under = false; // inside a block, and whether it is indented under a step
   for (const line of String(body ?? "").split(/\r?\n/)) {
-    const f = /^(`{3,}|~{3,})/.exec(line);
-    if (fence) {
-      if (f && f[1][0] === fence[0] && f[1].length >= fence.length) fence = null;
+    const code = inBlock(line);
+    if (code) {
+      if (!was) under = !!cur && /^[ \t]/.test(line);
+      was = true;
+      if (under) cur.md += `\n${line}`; else cur = null;
       continue;
     }
-    if (f) { fence = f[1]; cur = null; continue; }
+    was = false;
     const m = /^- \[( |x|X)\]/.exec(line);
     if (m) { cur = { done: m[1] !== " ", md: line }; out.push(cur); }
     else if (/^\d+\.\s/.test(line)) { cur = { done: null, md: line }; out.push(cur); }
@@ -143,6 +164,14 @@ export function taskSteps(body) {
     else if (line.trim()) cur = null;
   }
   return out;
+}
+
+// How far a task is through its steps: { done, total } from the ticks in its plan text. A task whose text has no
+// ticks (numbered steps, or none) has what Striker counted, which for a task of an OpenSpec change is one step.
+export function stepProgress(t) {
+  const ticks = taskSteps(t?.body).filter((s) => s.done !== null);
+  if (ticks.length) return { done: ticks.filter((s) => s.done).length, total: ticks.length };
+  return { done: Number(t?.steps_done) || 0, total: Number(t?.steps_total) || 0 };
 }
 
 // The task the change is on (◂ NOW): working, else waiting on the person, else interrupted, else the first todo.
@@ -223,10 +252,10 @@ export function registerSummary(items) {
 // A markdown file's `##` headings (an open change row's table of contents); fenced code is skipped.
 export function docHeadings(text) {
   const out = [];
-  let fence = false;
+  const inBlock = fences();
   for (const l of String(text ?? "").split(/\r?\n/)) {
-    if (/^ {0,3}(```|~~~)/.test(l)) { fence = !fence; continue; }
-    if (!fence && /^ {0,3}##\s+/.test(l)) out.push(l.replace(/^ {0,3}##\s+/, "").replace(/\s+#+\s*$/, "").replace(/\s*\{#[^}]*\}\s*$/, "").trim());
+    if (inBlock(l)) continue;
+    if (/^ {0,3}##\s+/.test(l)) out.push(l.replace(/^ {0,3}##\s+/, "").replace(/\s+#+\s*$/, "").replace(/\s*\{#[^}]*\}\s*$/, "").trim());
   }
   return out.filter(Boolean);
 }
@@ -255,9 +284,11 @@ export function firstMode(mode, main, chosen) {
   return main && !chosen ? "overview" : mode;
 }
 
-// The archived changes, newest first (dates as YYYY-MM-DD sort as text; undated last, in their order).
+// The archived changes, newest first (dates as YYYY-MM-DD sort as text). What has no such date comes last, in its
+// order: a legacy plan (""), and an archive folder without a date, which Striker reports as "unknown".
 export function newestFirst(list) {
-  return arr(list).map((a, i) => ({ a, i })).sort((x, y) => String(y.a?.date ?? "").localeCompare(String(x.a?.date ?? "")) || x.i - y.i)
+  const date = (a) => (isArchiveDate(a?.date) ? a.date : "");
+  return arr(list).map((a, i) => ({ a, i })).sort((x, y) => date(y.a).localeCompare(date(x.a)) || x.i - y.i)
     .map((x) => x.a);
 }
 
@@ -265,7 +296,7 @@ export function newestFirst(list) {
 export function doneSummary(list) {
   const l = newestFirst(list);
   if (!l.length) return "";
-  return l[0]?.date ? `${l.length} DONE · ${l[0].date}` : `${l.length} DONE`;
+  return isArchiveDate(l[0]?.date) ? `${l.length} DONE · ${l[0].date}` : `${l.length} DONE`;
 }
 
 // The row opened when the person has not picked one in this place: the first change in progress or needing them.
@@ -283,23 +314,6 @@ export function isMainCheckout(path, out) {
 }
 
 export const defaultMode = (main) => (main ? "overview" : "plan");
-
-// SPEC on a main checkout: every spec of the repo as { label, file }, from /overview's inventory: the living
-// specs (openspec/specs/<path>/spec.md), the active changes' design.md, then legacy specs.
-export function specList(ov) {
-  const inv = ov?.inventory ?? {};
-  const out = [];
-  for (const c of arr(inv.capabilities)) {
-    if (c?.path) out.push({ label: String(c.path).split("/").join(" / "), file: `openspec/specs/${c.path}/spec.md` });
-  }
-  for (const c of arr(inv.changes)) {
-    if (c?.name) out.push({ label: `CHANGE · ${c.name}`, file: `openspec/changes/${c.name}/design.md` });
-  }
-  for (const l of arr(inv.legacy)) {
-    if (l?.spec) out.push({ label: l.title || l.name, file: l.spec });
-  }
-  return out;
-}
 
 // The space of a change's worktree: the one whose folder is the worktree, else the one `striker start-coordinator`
 // names `<repo>-<change>`, on the repo's machine. null: no worktree, or no space for it.

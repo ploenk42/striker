@@ -13,9 +13,10 @@ and what waits on you.
 
 - The **STRIKER** button in the sidebar switches between the board and the terminals. Its colour already tells you
   something: red and pulsing while a repo needs you (`02 NEED YOU`), gold otherwise (`02 REPOS`), orange while the
-  board is shown (it then reads **TERMINALS**).
+  board is shown (it then reads **TERMINALS**). When `striker serve` no longer answers it turns grey and reads
+  `STALE`: the counts are from before, and nobody knows whether a lead still waits.
 - The **STRIKER** count in the status row at the bottom (`01 STRIKER`) opens the board as well. It counts the repos
-  that need you.
+  that need you (`STRIKER STALE` while `striker serve` does not answer).
 
 The board is drawn in the work view, the same place that otherwise shows the space's terminals. Nothing in the
 fleet stops or restarts when you switch.
@@ -26,7 +27,8 @@ The board reads `http://127.0.0.1:7522/status`, the same answer Striker reads, f
 [`striker serve`](/docs/setup/install). The sidebar asks every 20 seconds and keeps the answer in shared state, so the
 board, the STRIKER button and the status row always show the same thing. Striker's `/crew` answer adds the crew names
 (see below). The live state of a lead or coordinator comes straight from Herdr and wins over the polled one,
-because it is instant.
+because it is instant. While the window is minimised or hidden nothing is asked (and `striker serve` then stops
+rebuilding its reports); the first draw after that asks at once.
 
 ## The header
 

@@ -198,8 +198,57 @@ files.
 
 ### Task 8: Review findings: the mod
 
-The reviewer's findings for `lcars/`. Listed here as in Task 6. Known before the review: `toplevel` in `bridge.js`
-keeps the folder it fell back to after a failed `git rev-parse` until the app ends.
+The reviewer's findings for `lcars/`. Listed here as in Task 6; `design.md` ("What the review changed in the mod")
+gives the reasons. Known before the review: `toplevel` in `bridge.js` keeps the folder it fell back to after a
+failed `git rev-parse` until the app ends (now asked again after 30 s).
+
+| # | Finding | What was done |
+| --- | --- | --- |
+| 8.1 | `striker.js` takes the lead's status file as it comes: `needs_you` that is no list blanks the sidebar, the status row and the board; a task or progress of the wrong kind blanks the board | every field is taken only in the shape it should have (`view`, `words`, the progress row's own test) |
+| 8.2 | `fixStrikerPrompt` writes the layout with the stack's shown child: the layout file then names the board or the Bridge, and after the next start a click no longer brings the terminals back | `setLayout`, the one writer of the layout (the file keeps `main`, the shown child is selected again); `toTerminals` always selects `main` |
+| 8.3 | a deletion that cuts the end of a block leaves the block "same" and puts its old version after it; one that cuts the start leaves it unmarked | `blocks.js`: such a block is "added", its old version comes in before it |
+| 8.4 | a place is the raw folder of the space's first terminal: a `cd docs` there is "another place" (pick and mode lost, all four endpoints asked again) | a place is the worktree's top: `whereRaw` for the poll, `knownTop`/`topOf` for the draw |
+| 8.5 | `strikerSelf` takes the first terminal with the label, also one that has ended | ended terminals are skipped, one that runs an agent is preferred |
+| 8.6 | the fleet is written to shared state with every poll (the scan text holds the second of the scan): every part redraws every 20 s | the scan text counts only while the board is shown; opening the board asks at once |
+| 8.7 | the crew is written whenever a byte of `/crew` differs (tokens, context, last seen move all the time) | compared by what the rows show |
+| 8.8 | another place under a shown Bridge keeps the bottom field's terminal of the place before | the terminal is kept with its place and goes when the place changes |
+| 8.9 | a space on this computer named like a remote repo's space shows the remote checkout | another machine's fleet entry counts only for a remote space |
+| 8.10 | the tree joins two tasks on a sub-lane that no edge joins: a dependency that does not exist | the "lane runs on" line only on a change's own (labelled) lane |
+| 8.11 | an archive folder without a date ("unknown") sorts above every date and shows as the newest | `isArchiveDate` in `newestFirst` and `doneSummary` |
+| 8.12 | card lines with empty parts (`COORD ·  · WORKING`, `TASK ? · WORKING`, `TASK  · WORKING`) | the lines are joined from the parts there are |
+| 8.13 | `UPDATED NULL` for a time that cannot be read; an empty line for an empty task | `updated()`; `NO TASK` |
+| 8.14 | with an archived and an active plan of one name the tree colours and counts by the archived one | the unarchived plan stands for the name; a lane of a finished change's commits stays gold |
+| 8.15 | `docHeadings` and `taskSteps` toggle on any fence line, whatever its mark and length | `fences()`, the rule of Striker's `internal/md` |
+| 8.16 | `repoRelative` takes `\docs\x.md` for relative and returns `/docs/x.md` | judged on the normalised path |
+| 8.17 | `lcars.coordinator` swaps the bottom block also while the Bridge is hidden (two writes of the layout file for nothing) | only under a shown Bridge |
+| 8.18 | after a failed ask `/repo` and the table of contents wait a whole minute | the next ask comes ten seconds later |
+| 8.19 | `mainCheckout` answers "no" when git cannot be asked, and the mode is decided once on that | null on failure; the next tick decides |
+| 8.20 | a poll that was given up on clears the guard of the poll that runs now | each poll clears only its own mark (`bridge.js`, `striker.js` twice) |
+| 8.21 | the sidebar keeps calling the person with counts from before `striker serve` stopped; crew names stay on addresses for ever | `STALE`, neutral and still; the crew is dropped after nine failed polls |
+| 8.22 | the board's columns are cut off when more repos than fit | the row scrolls sideways |
+| 8.23 | a crew row of an agent without a pane reads `CLAUDE CODE · UNDEFINED` | the lines are built from the parts there are |
+| 8.24 | the reading area keeps its scroll position into another place's document | reset when the place changes |
+| 8.25 | `checkBottom` runs in a check run of the mod and can rewrite the person's layout | no layout write and no bottom check while `checking()` |
+| 8.26 | one command that throws ends the command loop for good | the handling is caught, the loop goes on |
+| 8.27 | SPEC works out the block diff of the whole document with every draw | kept while the answer is the same (`partsOf`) |
+| 8.28 | OVERVIEW builds every row's body and draws one | bodies are functions, called for the open row |
+| 8.29 | the tree paints every mark as its own path; `treeLayout` runs with every draw | left: with 8.6, 8.7 and 8.30 the bottom field is drawn far less often |
+| 8.30 | every part redraws every 15 s though only three show a time; nothing looks at whether the window is shown | a timer for `top`, `board` and `bridge` only; timers and polls rest while the window is not presented |
+| 8.31 | `specList` and `placeFile` are exported and checked, and nothing uses them | removed with their checks |
+| 8.32 | (from 7.28) `/crew` with `error` is an empty crew | the mod keeps the crew it has |
+| 8.33 | (the reviewer's note) a WORKING card of an OpenSpec task always reads `STEP 1/1` | `stepProgress`: the ticks of the task's section in `plan.md` |
+
+Files: `lcars/` (`striker.js`, `bridge.js`, `main.js`, `space.js`, `addr.js`, `blocks.js`, `overview.js`, `tree.js`,
+`nav.js`, `bridge.check.mjs`), `docs-site/content/docs/bridge/` (`fleet-operations.mdx`, `plan.mdx`).
+
+1. Checks first in `bridge.check.mjs` for everything that is pure: the block diff of cut blocks, `fences`,
+   `taskSteps`, `docHeadings`, `stepProgress`, undated archives, `repoRelative`, `topOf`, `strikerSelf`,
+   `repoPathFor`, `crewLines`, the tree's lanes and same-named plans. The checks of the two removed functions go.
+2. After the changes: `node lcars/bridge.check.mjs` prints `ok`; the TypeScript check shows no unknown name (six
+   new "property on unknown" lines from `shared()`); `herdr-app check` with its output captured says
+   `check passed`.
+3. What only the running app shows is Task 9: that the sidebar, the tab bar and the status row still follow
+   Herdr's state at once without their 15 s timer, and that the frame catches up after the window was hidden.
 
 ### Task 9: Check in the app after a Herdr restart, format the Go files left unformatted, validate
 

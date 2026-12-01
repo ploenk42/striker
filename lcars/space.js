@@ -2,7 +2,7 @@
 // bridge.check.mjs). A space's first terminal is a poor guide: behind `sudo -i` its cwd is the user's home.
 
 import { WORD } from "./palette.js";
-import { parseAddress } from "./addr.js";
+import { parseAddress, FINISHED } from "./addr.js";
 
 const up = (s) => String(s ?? "").toUpperCase();
 const machineOf = (m) => (m == null || m === "" || m === "local" ? null : String(m));
@@ -21,9 +21,14 @@ function labelsOf(raw) {
 }
 
 // Striker's own terminal by its label striker.self, from herdr's terminals(); null when none carries it (then the
-// Claude in the space STRIKER is Striker).
-export function strikerSelf(list) {
-  const t = (Array.isArray(list) ? list : []).find((x) => labelsOf(x?.labels)["striker.self"]);
+// Claude in the space STRIKER is Striker). A terminal that has ended is not Striker, though herdr may still list
+// it with its labels: after a restart the one that runs counts. Among several running ones the first that
+// `running` (the addresses of herdr's agents()) names is preferred.
+export function strikerSelf(list, running = []) {
+  const mine = (Array.isArray(list) ? list : []).filter((x) => labelsOf(x?.labels)["striker.self"] && !FINISHED.has(String(x?.state ?? "")));
+  const key = (address, machine) => { const a = parseAddress(address, machine); return `${a.machine ?? ""}|${a.id}`; };
+  const live = new Set((Array.isArray(running) ? running : []).map((a) => key(a)));
+  const t = mine.find((x) => live.has(key(x?.address, x?.machine))) ?? mine[0];
   return t?.address ?? null;
 }
 
@@ -57,7 +62,10 @@ export function repoPathFor(space, statusRepos, localLeads = [], terms = []) {
   const own = machineOf(space.machine);
   const repos = Array.isArray(statusRepos) ? statusRepos : [];
   const named = repos.filter((r) => r && r.space && r.space === space.name && (r.space_path || r.path));
-  const fleet = named.find((r) => machineOf(r.machine) === own) ?? named[0];
+  // An entry of another machine counts only for a space that is itself on another machine (hc may name that
+  // machine differently than the fleet does). A space on this computer that merely has the name of a remote
+  // repo's space (a local clone, which Herdr names after its folder) is not that repo's checkout.
+  const fleet = named.find((r) => machineOf(r.machine) === own) ?? (own ? named[0] : undefined);
   if (fleet) return { path: fleet.space_path || fleet.path, machine: machineOf(fleet.machine) };
 
   for (const t of Array.isArray(terms) ? terms : []) {
@@ -87,9 +95,10 @@ export function repoNotice(error) {
   return up(`REPO UNREADABLE: ${error ?? "NO ANSWER"}`);
 }
 
-// A crew entry's second line without Striker: <SPACE> · <STATE WORD>.
+// A crew entry's second line without Striker: <SPACE> · <STATE WORD>, each only when there is one (an agent
+// without a pane has no space).
 export function crewLabel(agent, spaceName) {
-  return `${up(spaceName)} · ${WORD[agent?.status] ?? up(agent?.status)}`;
+  return [up(spaceName), WORD[agent?.status] ?? up(agent?.status)].filter(Boolean).join(" · ");
 }
 
 // A token count briefly, as Striker's status line writes it: 999, 812K, 1.2M, 25M.
@@ -115,7 +124,10 @@ export function crewEntry(crew, agent) {
 // without data left out, the space name when Striker knows no repo); without: program · tab, and crewLabel.
 export function crewLines(agent, entry) {
   const state = WORD[agent?.status] ?? up(agent?.status);
-  if (!entry?.name) return [up(`${agent?.program?.name ?? agent?.app ?? "agent"} · ${agent?.tab_name}`), crewLabel(agent, agent?.space_name)];
+  if (!entry?.name) {
+    return [[up(agent?.program?.name ?? agent?.app ?? "agent"), up(agent?.tab_name)].filter(Boolean).join(" · "),
+      crewLabel(agent, agent?.space_name)];
+  }
   const parts = [up(entry.repo || agent?.space_name), state, entry.model ? up(entry.model) : null,
     entry.tokens > 0 ? shortTokens(entry.tokens) : null];
   return [`${entry.rank ? `${entry.rank} ` : ""}${entry.name}`, parts.filter(Boolean).join(" · ")];

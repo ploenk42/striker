@@ -78,13 +78,15 @@ export function treeLayout(graph, { width, height, plans = [], topic = null }) {
   const lanes = Array.isArray(graph?.lanes) ? graph.lanes : [];
   const nodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
   const edges = Array.isArray(graph?.edges) ? graph.edges : [];
-  const states = new Map((plans ?? []).map((p) => [p.topic, laneState(p)]));
-  const byPlan = new Map((plans ?? []).map((p) => [p.topic, p]));
+  // A name can be used again: an archived change and a new one called the same. The one that is not archived
+  // stands for the name (its state colours the lane, its tasks are the progress).
+  const byPlan = new Map();
+  for (const p of plans ?? []) {
+    const old = byPlan.get(p?.topic);
+    if (p?.topic && (!old || (old.archived && !p.archived))) byPlan.set(p.topic, p);
+  }
+  const states = new Map([...byPlan].map(([t, p]) => [t, laneState(p)]));
   const laneOf = new Map(lanes.map((l) => [l.index, l]));
-
-  const Y = (lane) => TOP + lane * LANE;
-  const visible = (lane) => Y(lane) + LABEL_H / 2 <= height;
-  const colorOf = (lane) => laneColor(laneOf.get(lane) ?? { index: lane, plan: null }, states);
 
   const perLane = new Map();
   for (const n of nodes) {
@@ -92,6 +94,13 @@ export function treeLayout(graph, { width, height, plans = [], topic = null }) {
     if (!perLane.has(n.lane)) perLane.set(n.lane, []);
     perLane.get(n.lane).push(n);
   }
+
+  const Y = (lane) => TOP + lane * LANE;
+  const visible = (lane) => Y(lane) + LABEL_H / 2 <= height;
+  // a lane that holds only the commits of a finished change is that change's past, whatever a new change of the
+  // same name is doing
+  const past = (lane) => { const l = perLane.get(lane); return !!l?.length && l.every((n) => n.kind === "commit" && (n.state === "done" || n.state === "merged")); };
+  const colorOf = (lane) => (past(lane) ? ROLE.done : laneColor(laneOf.get(lane) ?? { index: lane, plan: null }, states));
 
   const labelW = labelWidth(["MAIN"]);
   const x0 = labelW + LABEL_GAP; // where the trunk starts
@@ -131,9 +140,11 @@ export function treeLayout(graph, { width, height, plans = [], topic = null }) {
     else for (const seg of crossing(a, b, X, Y)) add(color, 2, future, seg);
   }
 
-  // a lane runs on between its consecutive nodes even where no edge joins them (done tasks without dependencies)
+  // A change's own lane runs on between its consecutive nodes even where no edge joins them (done tasks without
+  // dependencies). Not so the lanes beside it that hold parallel tasks (they have no label): two tasks there that
+  // no edge joins have nothing to do with each other, and a line would draw a dependency that does not exist.
   for (const [lane, list] of perLane) {
-    if (!visible(lane)) continue;
+    if (!visible(lane) || !laneOf.get(lane)?.label) continue;
     list.sort((a, b) => a.col - b.col);
     for (let i = 1; i < list.length; i++) {
       const a = list[i - 1], b = list[i];

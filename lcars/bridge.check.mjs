@@ -7,10 +7,10 @@ import { treeLayout, columnXs, laneColor, laneState, labelWidth, fitLabel, progr
   LABEL_MAX, LABEL_MIN, LABEL_CHAR, LABEL_GAP, LABEL_TEXT, NOW_H, MAX_STEP, FUTURE_STEP } from "./tree.js";
 import { overviewRows, coordCard, changeColor, changeStatus, changeLive, planCard, READY_TEXT, interruptedText, nowTask, afterText,
   briefingLine, itemLabel, registerSummary, isMainCheckout, defaultMode, changeSpace, repoName, docHeadings, tocText, newestFirst,
-  doneSummary, defaultOpen, tocLine, barColors, firstMode, commitsLine, specList, taskSteps } from "./overview.js";
+  doneSummary, defaultOpen, tocLine, barColors, firstMode, commitsLine, taskSteps, stepProgress, fences } from "./overview.js";
 import { boardCoords, asker, headLine } from "./board.js";
-import { joinPath, dirname, normPath, placeFor, sameCtx, contextFiles, firstFile, placeFile, changedBy, visionSpecs, crumbs,
-  switchMode, linkTarget, changeCaps, repoRelative, planFile, isArchiveDate } from "./nav.js";
+import { joinPath, dirname, normPath, placeFor, sameCtx, contextFiles, firstFile, changedBy, visionSpecs, crumbs,
+  switchMode, linkTarget, changeCaps, repoRelative, planFile, isArchiveDate, topOf } from "./nav.js";
 import { terminalState, parseAddress, cardBottom, ruleColor } from "./addr.js";
 import { repoPathFor, spaceTerminals, repoNotice, crewLabel, crewLines, crewEntry, shortTokens, strikerSelf } from "./space.js";
 import { ROLE, STATUS, SPACE_COLORS, TEXT_MIN, TEXT_BODY, TOUCH, themeFor, setTheme, themeName, alpha } from "./palette.js";
@@ -721,7 +721,8 @@ assert.deepEqual(kinds(diffBlocks(undefined, "x", undefined)), ["same:x"]);
   const lc = (plan) => laneColor({ index: 1, plan }, states);
   assert.deepEqual(["a", "b", "c", "d", "e", "f", "g"].map(lc),
     [ROLE.working, ROLE.alert, ROLE.done, ROLE.neutral, ROLE.neutral, ROLE.working, ROLE.done]);
-  const graph = { cols: 3, now: 1, lanes: [{ index: 0, plan: "" }, { index: 1, plan: "a", blocked_by: [] }],
+  // a change's own lane carries its label (Striker sets it on the first lane of every plan)
+  const graph = { cols: 3, now: 1, lanes: [{ index: 0, plan: "" }, { index: 1, plan: "a", label: "a", blocked_by: [] }],
     nodes: [{ id: "t1", col: 1, lane: 1, kind: "task", plan: "a", state: "done", future: false },
       { id: "t2", col: 2, lane: 1, kind: "task", plan: "a", state: "interrupted", future: true }], edges: [] };
   const t = treeLayout(graph, { width: 300, height: 104, plans: [{ topic: "a", state: "in progress" }] });
@@ -758,18 +759,6 @@ assert.deepEqual(kinds(diffBlocks(undefined, "x", undefined)), ["same:x"]);
   assert.equal(strikerSelf([{ address: "t16", labels: ["striker.self=1"] }]), "t16");
   assert.equal(strikerSelf([{ address: "t13" }]), null);
   assert.equal(strikerSelf(null), null);
-}
-
-// --- SPEC on a main checkout lists every spec ---
-{
-  const ov = { inventory: { capabilities: [{ path: "bridge/repo-overview", requirements: 3 }], changes: [{ name: "striker-relay" }],
-    legacy: [{ name: "old", title: "Old plan", spec: "docs/superpowers/specs/old-design.md" }, { name: "nospec", spec: "" }] } };
-  assert.deepEqual(specList(ov), [
-    { label: "bridge / repo-overview", file: "openspec/specs/bridge/repo-overview/spec.md" },
-    { label: "CHANGE · striker-relay", file: "openspec/changes/striker-relay/design.md" },
-    { label: "Old plan", file: "docs/superpowers/specs/old-design.md" },
-  ]);
-  assert.deepEqual(specList(null), []);
 }
 
 // --- the stardate is the local clock as one number ---
@@ -844,8 +833,6 @@ assert.deepEqual(kinds(diffBlocks(undefined, "x", undefined)), ["same:x"]);
   assert.equal(firstFile(ch("sat"), ov), "openspec/changes/sat/design.md");
   assert.equal(firstFile(ch("sat"), ov, { spec: "" }), "openspec/changes/sat/proposal.md");
   assert.equal(firstFile({ kind: "vision" }, ov), "README.md");
-  assert.equal(placeFile({ mode: "spec", ctx: ch("sat"), file: "openspec/changes/sat/proposal.md" }, ov), "openspec/changes/sat/proposal.md");
-  assert.equal(placeFile({ mode: "spec", ctx: { kind: "capability", path: "room" }, file: null }, ov), "openspec/specs/room/spec.md");
 
   // CHANGED BY, NOT IN VISION
   assert.deepEqual(changedBy("room", ov), { open: ["sat"], archived: [{ name: "new", date: "2026-11-20" }, { name: "old", date: "2026-10-01" }] });
@@ -955,6 +942,98 @@ assert.deepEqual(kinds(diffBlocks(undefined, "x", undefined)), ["same:x"]);
   assert.deepEqual(md("1. step\n   ```\n   1. inside\n   ```"), [[null, "1. step\n   ```\n   1. inside\n   ```"]]);
   assert.deepEqual(md(""), []);
   assert.deepEqual(md(null), []);
+}
+
+// --- what the review of the mod found (change review-and-themes, task 8) ---
+
+// blocks.js: a deletion that cuts a block's end or start changes that block; its old version comes in before it
+{
+  const all = (d) => d.map((b) => `${b.kind}:${b.md}`);
+  let d = diffBlocks("a1\na2\na3\n\nnext\n", "a1\na2\n\nnext\n", [{ old_start: 3, old_lines: 1, new_start: 2, new_lines: 0 }]);
+  assert.deepEqual(all(d), ["removed:a1\na2\na3", "added:a1\na2", "same:next"]);
+  d = diffBlocks("a1\na2\na3\n\nnext\n", "a2\na3\n\nnext\n", [{ old_start: 1, old_lines: 1, new_start: 0, new_lines: 0 }]);
+  assert.deepEqual(all(d), ["removed:a1\na2\na3", "added:a2\na3", "same:next"]);
+  // the last item of a list, with a block before it
+  d = diffBlocks("intro\n\n- a\n- b\n- c\n\nend\n", "intro\n\n- a\n- b\n\nend\n", [{ old_start: 5, old_lines: 1, new_start: 4, new_lines: 0 }]);
+  assert.deepEqual(all(d), ["same:intro", "removed:- a\n- b\n- c", "added:- a\n- b", "same:end"]);
+  // a line dropped from the middle of a block (the change splits it) was marked before and still is
+  d = diffBlocks("a1\na2\na3\n", "a1\na3\n", [{ old_start: 2, old_lines: 1, new_start: 1, new_lines: 0 }]);
+  assert.deepEqual(all(d), ["removed:a1\na2\na3", "added:a1\na3"]);
+}
+
+// overview.js: code fences by mark and length, at any indentation; a task's progress from its ticks
+{
+  assert.deepEqual(docHeadings("````md\n```js\n## not\n```\n````\n## Real\n"), ["Real"]);
+  assert.deepEqual(docHeadings("```js\n## not\n``` text after the fence closes nothing\n## still not\n```\n## Real"), ["Real"]);
+  assert.deepEqual(docHeadings("- step\n    ```sh\n## inside an indented block\n    ```\n## Real"), ["Real"]);
+  const inBlock = fences();
+  assert.deepEqual(["a", "~~~", "```", "~~~", "b", "```x``` inline", "c"].map((l) => inBlock(l)), [false, true, true, true, false, false, false]);
+  const md = (body) => taskSteps(body).map((s) => [s.done, s.md]);
+  assert.deepEqual(md("- [ ] one\n\n```sh\n- [ ] quoted\n``` not the end\n- [x] still quoted\n```\n\n- [x] two"), [[false, "- [ ] one"], [true, "- [x] two"]]);
+  assert.deepEqual(stepProgress({ body: "- [x] a\n- [x] b\n- [ ] c", steps_done: 0, steps_total: 1 }), { done: 2, total: 3 });
+  assert.deepEqual(stepProgress({ body: "1. a\n2. b", steps_done: 0, steps_total: 1 }), { done: 0, total: 1 });
+  assert.deepEqual(stepProgress({ steps_done: 2, steps_total: 5 }), { done: 2, total: 5 });
+  assert.deepEqual(stepProgress(null), { done: 0, total: 0 });
+  // an archive folder without a date ("unknown") sorts last and gives no date
+  const arch = [{ name: "a", date: "unknown" }, { name: "b", date: "2026-11-20" }];
+  assert.deepEqual(newestFirst(arch).map((a) => a.name), ["b", "a"]);
+  assert.equal(doneSummary(arch), "2 DONE · 2026-11-20");
+  assert.equal(doneSummary([{ name: "a", date: "unknown" }]), "1 DONE");
+}
+
+// nav.js: a path that starts with a backslash is absolute; the worktree top a folder lies in
+{
+  assert.equal(repoRelative("\\docs\\x.md", "/srv/alpha"), null);
+  assert.equal(repoRelative("docs\\x.md", "/srv/alpha"), "docs/x.md");
+  assert.equal(topOf("/srv/alpha/docs", ["/srv/alpha", "/srv"]), "/srv/alpha");
+  assert.equal(topOf("/srv/alpha", ["/srv/alpha"]), "/srv/alpha");
+  assert.equal(topOf("/srv/alpha-other/x", ["/srv/alpha"]), "/srv/alpha-other/x"); // a folder that only starts alike
+  assert.equal(topOf("C:\\Users\\X\\Repo\\docs", ["c:/users/x/repo"]), "c:/users/x/repo"); // a drive: no case
+  assert.equal(topOf("/srv/Alpha/docs", ["/srv/alpha"]), "/srv/Alpha/docs"); // elsewhere case counts
+  assert.equal(topOf("/srv/alpha/sub/inner/x", ["/srv/alpha", "/srv/alpha/sub/inner"]), "/srv/alpha/sub/inner"); // the deepest
+  assert.equal(topOf("/x", []), "/x");
+  assert.equal(topOf("/x", null), "/x");
+}
+
+// space.js: an ended terminal is not Striker; a local space is not a remote repo of its name; rows without a pane
+{
+  const ended = { address: "t12", state: "exited", labels: { "striker.self": "1" } };
+  const runs = { address: "t16", labels: { "striker.self": "1" } };
+  assert.equal(strikerSelf([ended, runs]), "t16");
+  assert.equal(strikerSelf([ended]), null);
+  assert.equal(strikerSelf([{ address: "t3", labels: { "striker.self": "1" } }, runs], ["t16"]), "t16"); // the one that runs an agent
+  assert.equal(strikerSelf([{ address: "t3", labels: { "striker.self": "1" } }, runs], []), "t3");
+  const fleet = [{ name: "alpha", machine: "remote1", path: "/srv/alpha", space: "alpha", space_path: "/srv/alpha", coordinators: [] }];
+  assert.deepEqual(repoPathFor({ name: "alpha", machine: null, folder: "C:/src/alpha" }, fleet, [], []), { path: "C:/src/alpha", machine: null });
+  assert.deepEqual(repoPathFor({ name: "alpha", machine: "r1", folder: "/home/x" }, fleet, [], []), { path: "/srv/alpha", machine: "remote1" });
+  assert.deepEqual(crewLines({ status: "working", program: { name: "Claude Code" } }, null), ["CLAUDE CODE", "WORKING"]);
+  assert.equal(crewLabel({ status: "idle" }, ""), crewLabel({ status: "idle" }, null));
+}
+
+// tree.js: parallel tasks on a lane beside the change's own are not joined where no edge joins them; of two plans
+// with one name the unarchived one stands for it; a finished change's commits keep their colour
+{
+  const y = (lane) => TOP + lane * LANE;
+  const along = (t, lane) => t.strokes.flatMap((s) => s.segs).filter((s) => s.kind === "line" && s.pts[0][1] === y(lane) && s.pts[1][1] === y(lane));
+  const lanes = [{ index: 0 }, { index: 1, plan: "p", label: "P" }, { index: 2, plan: "p", label: "" }];
+  const nodes = [{ id: "t1", col: 1, lane: 1, kind: "task", state: "done" }, { id: "t2", col: 3, lane: 1, kind: "task", state: "done" },
+    { id: "t3", col: 1, lane: 2, kind: "task", state: "todo" }, { id: "t6", col: 3, lane: 2, kind: "task", state: "todo" }];
+  const t = treeLayout({ cols: 4, now: 3, lanes, nodes, edges: [] }, { width: 600, height: 200, plans: [{ topic: "p", state: "in progress" }] });
+  assert.equal(along(t, 1).length, 1);
+  assert.equal(along(t, 2).length, 0);
+
+  const plans = [{ topic: "x", state: "in progress", live: true, tasks: [{ state: "todo" }, { state: "todo" }] },
+    { topic: "x", state: "done", archived: "2026-10-01", tasks: [{ state: "done" }] }];
+  const lanes2 = [{ index: 0 }, { index: 1, plan: "x", label: "X" }, { index: 2, plan: "x", label: "X" }];
+  const nodes2 = [{ id: "c:1", col: 1, lane: 1, kind: "commit", state: "done", plan: "x" },
+    { id: "t:x:1", col: 6, lane: 2, kind: "task", state: "todo", future: true }, { id: "t:x:2", col: 7, lane: 2, kind: "task", state: "todo", future: true }];
+  for (const order of [plans, [...plans].reverse()]) {
+    const t2 = treeLayout({ cols: 8, now: 4, lanes: lanes2, nodes: nodes2, edges: [] }, { width: 900, height: 200, plans: order });
+    const now = t2.labels.find((l) => l.y === y(2) - LABEL_H / 2);
+    assert.equal(now?.text, "X 0/2");
+    assert.equal(now?.color, ROLE.working);
+    assert.equal(t2.marks.find((m) => m.y === y(1))?.fill, ROLE.done); // the archived change's commit on its own lane
+  }
 }
 
 console.log("ok");

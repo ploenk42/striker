@@ -12,7 +12,7 @@
 // Answers are kept in shared state, keyed by the space's place, and written only when they changed.
 import { div, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
-import { agents, exec, layout, panes, run, settings, setShared, shared, spaces, terminals, window as hostWindow } from "herdr";
+import { agents, checking, exec, layout, panes, run, settings, setShared, shared, spaces, terminals, window as hostWindow } from "herdr";
 import { ROLE, TEXT_MIN, TEXT_BODY, TOUCH, alpha } from "./palette.js";
 import { VIEW_KEY, FLEET_KEY } from "./keys.js";
 import { diffBlocks } from "./blocks.js";
@@ -21,9 +21,9 @@ import { terminalState, cardBottom, ruleColor } from "./addr.js";
 import { repoPathFor, spaceTerminals, repoNotice } from "./space.js";
 import { overviewRows, coordCard, changeColor, changeStatus, interruptedText, nowTask, afterText, briefingLine, itemLabel,
   registerSummary, isMainCheckout, defaultMode, changeSpace, repoName, docHeadings, newestFirst, doneSummary, defaultOpen, tocLine,
-  barColors, firstMode, commitsLine, planCard, taskSteps, READY_TEXT } from "./overview.js";
+  barColors, firstMode, commitsLine, planCard, taskSteps, stepProgress, READY_TEXT } from "./overview.js";
 import { placeFor, contextFiles, firstFile, changedBy, visionSpecs, crumbs, switchMode, linkTarget, normPath, sameCtx,
-  repoRelative, planFile, isArchiveDate } from "./nav.js";
+  repoRelative, planFile, isArchiveDate, topOf } from "./nav.js";
 
 export const BRIDGE_KEY = "bridge.view"; // "overview" | "plan" | "spec" while the Bridge is shown, else null
 export const OVERVIEW_KEY = "bridge.overview"; // the /overview answer for the shown place
@@ -74,10 +74,18 @@ const press = (el, fn) => el.cursor_pointer().hover((s) => s.opacity(0.85)).on_c
 
 // Where the shown space's repo is (space.js): its fleet entry (Striker's /status, polled by the sidebar), else a
 // coordinator's worktree, else a local lead's folder, else where the space was made.
+// A place is the top folder of the repo's worktree, not the folder a terminal happens to stand in: for a space
+// outside the fleet the path comes from its first terminal's cwd, and a `cd docs` there is still the same place
+// (the pick, the mode and the answers kept for it stay). `where` resolves as far as it can without asking git
+// (knownTop); the poll asks git for the raw folder (whereRaw, toplevel).
 function where() {
   return whereOf(spaces().find((x) => x.active));
 }
 function whereOf(s) {
+  const r = whereRaw(s);
+  return r ? { ...r, cwd: knownTop(r.machine, r.cwd) } : null;
+}
+function whereRaw(s) {
   if (!s) return null;
   const terms = spaceTerminals(s, panes(), terminals());
   const leads = s.machine ? [] : terms.filter((t) => t.labels["striker.lead"]);
@@ -86,32 +94,49 @@ function whereOf(s) {
 }
 const samePlace = (v, w) => !!v && !!w && (v.machine ?? null) === w.machine && v.cwd === w.cwd;
 
-// a terminal may sit in a subfolder: Striker wants the worktree's top folder
-const tops = new Map();
+// A terminal may sit in a subfolder: Striker wants the worktree's top folder. What git answered is kept. A failed
+// ask (no repo there, the machine unreachable, the repo not readable yet) falls back to the folder as it is and is
+// asked again after TOP_RETRY: kept for good, one bad moment would hold until the app ends; not kept at all, a
+// folder without a repo would start git with every tick.
+const TOP_RETRY = 30000;
+const tops = new Map(); // key → { top, until } (until: when a fallback is asked again; null: git's answer)
 async function toplevel(machine, cwd) {
   const key = `${machine ?? ""}|${cwd}`;
-  if (tops.has(key)) return tops.get(key);
-  let top = cwd;
+  const kept = tops.get(key);
+  if (kept && (kept.until === null || Date.now() < kept.until)) return kept.top;
   try {
     const r = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on: machine, timeout: 10000 });
-    if (r.code === 0 && r.stdout.trim()) top = r.stdout.trim();
+    if (r.code === 0 && r.stdout.trim()) {
+      const top = r.stdout.trim();
+      tops.set(key, { top, until: null });
+      return top;
+    }
   } catch { /* not git, or unreachable: ask with the folder as it is */ }
-  tops.set(key, top);
-  return top;
+  tops.set(key, { top: cwd, until: Date.now() + TOP_RETRY });
+  return cwd;
 }
 
-// whether the worktree at `path` is the repo's main checkout (OVERVIEW is its default mode); a failed ask is not kept
+// The worktree top of a folder as far as it is known without asking git: what toplevel() found for this very
+// folder, else the top git named that the folder lies in (the deepest one), else the folder itself.
+function knownTop(machine, cwd) {
+  const kept = tops.get(`${machine ?? ""}|${cwd}`);
+  if (kept) return kept.top;
+  return topOf(cwd, [...tops].filter(([k, v]) => v.until === null && k.startsWith(`${machine ?? ""}|`)).map(([, v]) => v.top));
+}
+
+// Whether the worktree at `path` is the repo's main checkout (OVERVIEW is its default mode). null: git could not
+// be asked now (not kept: the next tick asks again, and nothing is decided on a guess).
 const mains = new Map();
 async function mainCheckout(machine, path) {
   const key = `${machine ?? ""}|${path}`;
   if (mains.has(key)) return mains.get(key);
   try {
     const r = await exec("git", ["rev-parse", "--git-common-dir"], { cwd: path, on: machine, timeout: 10000 });
-    if (r.code !== 0) return false;
+    if (r.code !== 0) return null;
     const main = isMainCheckout(path, r.stdout);
     mains.set(key, main);
     return main;
-  } catch { return false; }
+  } catch { return null; }
 }
 
 // the person's pick for this place (PICK_KEY), and a change's plan from /repo's view (read from the main checkout;
@@ -178,19 +203,23 @@ function tocFiles(w, name) {
   return [["proposal", `${dir}/proposal.md`], ["design", `${dir}/design.md`]];
 }
 
+// true: striker serve answered for every file (a file a change does not have is an answer too)
 async function askToc(w, q, name) {
   const parts = [];
+  let answered = true;
   for (const [label, file] of tocFiles(w, name)) {
     let heads = [];
     try {
       const r = await fetch(`${BASE}/doc?${q}&file=${encodeURIComponent(file)}`);
       const body = r.ok ? await r.json() : null;
       if (body && !body.error) heads = docHeadings(body.text);
-    } catch { /* not running or unreadable: no headings */ }
+      if (!r.ok) answered = false;
+    } catch { answered = false; /* not running: no headings */ }
     parts.push({ label, heads });
   }
   const next = { machine: w.machine, cwd: w.cwd, change: name, parts };
   if (JSON.stringify(next) !== JSON.stringify(shared(TOC_KEY) ?? null)) setShared(TOC_KEY, next);
+  return answered;
 }
 
 // --- data ------------------------------------------------------------------------------------------
@@ -224,33 +253,51 @@ const POLL_ERROR_KEY = "bridge.poll_error";
 async function pollOnce() {
   let mode = shared(BRIDGE_KEY);
   if (!mode) { lastMode = null; lastPlace = null; return false; }
-  const w = where();
-  if (!w) return false;
+  const raw = whereRaw(spaces().find((x) => x.active));
+  if (!raw) return false;
   if (asking && Date.now() - asking < 30000) return false;
-  asking = Date.now();
+  // the guard is this poll's own: one that was given up on (a fetch that hangs) must not clear a later poll's
+  const mine = asking = Date.now();
   try {
-    const path = await toplevel(w.machine, w.cwd);
-    const key = `${w.machine ?? ""}|${w.cwd}`;
+    // the place is the worktree's top, whatever folder of it the space's terminal stands in
+    const path = await toplevel(raw.machine, raw.cwd);
+    const w = { ...raw, cwd: path };
+    const key = `${w.machine ?? ""}|${path}`;
     const jump = shared(JUMP_KEY);
     const jumpedHere = samePlace(jump, w);
+    let decided = true; // false: git could not say what kind of checkout this is; the next tick decides
     if (lastPlace !== null && lastPlace !== key) {
       // Another place: a pick belongs to the place it was made in, so it goes, and the mode becomes this place's
       // default. The exception is a jump (openPlace: a board entry or a PLAN ▸ opened this space at a document):
       // its pick and its mode stay. The jump's mark is used up either way.
-      if (jump) setShared(JUMP_KEY, null);
-      if (!(jumpedHere && pickFor(w))) {
-        if (shared(PICK_KEY)) setShared(PICK_KEY, null);
-        const want = defaultMode(await mainCheckout(w.machine, path));
-        if (shared(CHOSEN_KEY)) setShared(CHOSEN_KEY, null);
-        if (shared(BRIDGE_KEY) === mode && want !== mode) { setShared(BRIDGE_KEY, want); mode = want; }
+      const keep = jumpedHere && pickFor(w);
+      const main = keep ? null : await mainCheckout(w.machine, path);
+      if (!keep && main === null) decided = false;
+      else {
+        if (jump) setShared(JUMP_KEY, null);
+        // a terminal the bottom field shows belongs to the place it was opened in (an agent of that place's
+        // plan), and so does the reading area's scroll position
+        const b = shared(BOTTOM_KEY);
+        if (b?.kind === "terminal" && !(b.cwd === w.cwd && (b.machine ?? null) === w.machine)) restoreBottom();
+        try { readerScroll?.scroll_to_item?.(0); } catch { /* no reading area in this copy */ }
+        if (!keep) {
+          if (shared(PICK_KEY)) setShared(PICK_KEY, null);
+          const want = defaultMode(main);
+          if (shared(CHOSEN_KEY)) setShared(CHOSEN_KEY, null);
+          if (shared(BRIDGE_KEY) === mode && want !== mode) { setShared(BRIDGE_KEY, want); mode = want; }
+        }
       }
     } else if (jumpedHere) {
       setShared(JUMP_KEY, null); // arrived without a change of place (the Bridge was hidden, or it is this space)
     } else if (lastPlace === null && !pickFor(w)) {
-      const want = firstMode(mode, await mainCheckout(w.machine, path), !!shared(CHOSEN_KEY));
-      if (shared(BRIDGE_KEY) === mode && want !== mode) { setShared(BRIDGE_KEY, want); mode = want; }
+      const main = await mainCheckout(w.machine, path);
+      if (main === null) decided = false;
+      else {
+        const want = firstMode(mode, main, !!shared(CHOSEN_KEY));
+        if (shared(BRIDGE_KEY) === mode && want !== mode) { setShared(BRIDGE_KEY, want); mode = want; }
+      }
     }
-    lastPlace = key;
+    if (decided) lastPlace = key;
     const q = `machine=${encodeURIComponent(w.machine ?? "")}&path=${encodeURIComponent(path)}`;
     const now = Date.now();
     if (due.space.key !== key || now - due.space.at >= SPACE_POLL) {
@@ -259,7 +306,8 @@ async function pollOnce() {
     }
     if (due.repo.key !== key || now - due.repo.at >= REPO_POLL) {
       due.repo = { key, at: now };
-      await ask(REPO_KEY, `${BASE}/repo?${q}`, w, path);
+      // an ask that failed (striker serve restarting) is repeated soon, not a whole minute later
+      if (!await ask(REPO_KEY, `${BASE}/repo?${q}`, w, path)) due.repo.at = now - REPO_POLL + SPACE_POLL;
     }
     // /overview in every mode: OVERVIEW's rows, and for SPEC and PLAN the vision, its links and the capabilities
     // each change touches
@@ -276,7 +324,7 @@ async function pollOnce() {
         const tkey = `${key}|${name}`;
         if (due.toc.key !== tkey || now - due.toc.at >= TOC_POLL) {
           due.toc = { key: tkey, at: now };
-          await askToc(w, q, name);
+          if (!await askToc(w, q, name)) due.toc.at = now - TOC_POLL + SPACE_POLL;
         }
       }
     }
@@ -293,12 +341,13 @@ async function pollOnce() {
     lastMode = mode;
     return true;
   } finally {
-    asking = 0;
+    if (asking === mine) asking = 0;
   }
 }
 
 // One endpoint into shared state: { data, error, machine, cwd, path }. An error keeps the last good data
-// of the same place (and file), so the view can say "unreadable" over what it showed before.
+// of the same place (and file), so the view can say "unreadable" over what it showed before. true: it answered
+// with data.
 async function ask(key, url, w, path, extra = {}) {
   const prev = shared(key);
   const mine = samePlace(prev, w) && prev.file === extra.file ? { data: prev.data ?? null } : { data: null };
@@ -316,6 +365,7 @@ async function ask(key, url, w, path, extra = {}) {
   }
   next = { ...next, machine: w.machine, cwd: w.cwd, path, ...extra };
   if (JSON.stringify(next) !== JSON.stringify(prev ?? null)) setShared(key, next);
+  return !next.error;
 }
 
 // --- actions ---------------------------------------------------------------------------------------
@@ -465,20 +515,29 @@ function swapBottom(content) {
     field.children.splice(rule + 1, 0, node);
   } else if (same(node.content, content)) return true;
   node.content = content;
-  // layout() carries the stack's shown child, and layout.set would write it into the file: the file keeps the
-  // shipped "main", and the shown child is selected again right after (layout.select does not write the file)
-  const stack = findNode(next, STACK_ID);
-  const shown = stack?.active ?? null;
-  if (stack) stack.active = STACK_DEFAULT;
   // repo layouts/lcars.json is kept in Herdr's own key order/LF so a swap back is byte-identical
-  run("layout.set", { layout: next });
-  if (shown && shown !== STACK_DEFAULT) run("layout.select", { stack: STACK_ID, child: shown });
+  setLayout(next);
   return true;
 }
 
-// What the bottom field shows: { kind: "repo" } or { kind: "terminal", address, label }.
+// Write a changed layout tree (a copy of layout(), which this may change). layout() carries the stack's shown
+// child, and layout.set would write it into the layout file: after the next start the app would open on the board
+// or the Bridge with nothing behind it. So the file keeps the shipped "main", and the shown child is selected again
+// right after (layout.select does not write the file). Every writer of the layout goes through here.
+export function setLayout(next) {
+  if (checking()) return; // a check run of the mod (herdr-app check) must not write the person's layout
+  const stack = findNode(next, STACK_ID);
+  const shown = stack?.active ?? null;
+  if (stack) stack.active = STACK_DEFAULT;
+  run("layout.set", { layout: next });
+  if (shown && shown !== STACK_DEFAULT) run("layout.select", { stack: STACK_ID, child: shown });
+}
+
+// What the bottom field shows: { kind: "repo" } or { kind: "terminal", address, label }. A terminal is kept with
+// the place it was opened in, so that it goes when the Bridge moves to another place.
 export function setBottom(next) {
-  const b = next?.kind === "terminal" && next.address ? { machine: where()?.machine ?? null, ...next } : { kind: "repo" };
+  const w = where();
+  const b = next?.kind === "terminal" && next.address ? { machine: w?.machine ?? null, cwd: w?.cwd ?? null, ...next } : { kind: "repo" };
   setShared(BOTTOM_KEY, b);
   swapBottom(b.kind === "terminal" ? { terminal: b.address } : BOTTOM_MOD);
 }
@@ -492,6 +551,9 @@ export function restoreBottom() {
 // Called every TICK by the rule's copy: the layout file must not keep a terminal the Bridge no longer means to
 // show (after an app restart, when the terminal ended, or when the Bridge was left another way).
 export function checkBottom() {
+  // not in a check run: that copy of the mod sees the person's layout with a terminal its own state does not
+  // explain, and would swap it away
+  if (checking()) return;
   const c = bottomContent();
   if (!c) {
     // the shown terminal ended and Herdr dropped its block: the tree comes back
@@ -520,6 +582,9 @@ export function pickChange(name) {
 export function bottomCommand(c) {
   if (c === "repo") { setBottom({ kind: "repo" }); return; }
   if (c !== "coordinator") return;
+  // only under a shown Bridge: without it the bottom field is not on screen, and the swap would be two writes of
+  // the layout file (there and back at the next check) for nothing
+  if (!shared(BRIDGE_KEY)) return;
   const w = where();
   if (!w) return;
   const st = shared(SPACE_KEY);
@@ -594,10 +659,12 @@ function card(t, live, readOnly) {
   const color = pc.color;
   const agent = (t.agents ?? [])[0];
   const tab = agent ? up(live.get(agent.address)?.tab_name ?? agent.role ?? agent.address) : "NO AGENT";
-  const step = Math.min((Number(t.steps_done) || 0) + 1, Number(t.steps_total) || 0);
-  const bar = pc.kind === "working" ? stepBar(t) : null;
-  const sub = { working: `${tab} · STEP ${step}/${t.steps_total}`, needs_you: `${tab} · NEEDS YOU`, interrupted: "INTERRUPTED · NOBODY ON IT",
-    open: "OPEN", done: "DONE" }[pc.kind];
+  // the step it is on, from the ticks in its plan text; a task without ticked steps shows no count
+  const steps = stepProgress(t);
+  const step = Math.min(steps.done + 1, steps.total);
+  const bar = pc.kind === "working" && steps.total > 1 ? stepBar({ steps_done: steps.done, steps_total: steps.total }) : null;
+  const sub = { working: steps.total > 1 ? `${tab} · STEP ${step}/${steps.total}` : tab, needs_you: `${tab} · NEEDS YOU`,
+    interrupted: "INTERRUPTED · NOBODY ON IT", open: "OPEN", done: "DONE" }[pc.kind];
   const text = pc.outline ? ROLE.neutral : ROLE.text;
   const el = h_flex().id(`bridge-card-${t.n}`).size_full().gap(8).items_stretch()
     .when(pc.outline, (e) => e.border(2).border_color(color).pl(8))
@@ -801,12 +868,23 @@ function headRow(h, i, on, onClick, indent = false) {
 const headLine = (i) => div().id(`bridge-headline-${i}`).w_full().h(2).flex_none().bg(ROLE.frame)
   .child(div().size_full().bg(lineIn()));
 
+// specParts of the document shown last, kept for as long as the answer is the same: the block diff of a long file
+// is not worked out again with every draw (the Bridge redraws with every change of shared state and every tick).
+let partsKept = null; // { text, base, hunks, out }
+function partsOf(doc) {
+  const hunks = JSON.stringify(doc.hunks ?? null);
+  if (partsKept && partsKept.text === doc.text && partsKept.base === doc.base && partsKept.hunks === hunks) return partsKept.out;
+  const out = specParts(doc);
+  partsKept = { text: doc.text, base: doc.base, hunks, out };
+  return out;
+}
+
 // The document /doc read for `file` in this place: { mine (the answer), doc (its data), parts, heads, a, r }.
 function docFor(w, file) {
   const d = shared(DOC_KEY);
   const mine = samePlace(d, w) && d.file === file ? d : null;
   const doc = mine?.data ?? null;
-  return { mine, doc, ...(doc ? specParts(doc) : { parts: [], heads: [], a: 0, r: 0 }) };
+  return { mine, doc, ...(doc ? partsOf(doc) : { parts: [], heads: [], a: 0, r: 0 }) };
 }
 
 // the reading area: the file's parts, or what keeps it from showing
@@ -1159,16 +1237,18 @@ function changeCard(c, items, vp, path, i) {
     return { col: cc.col, el: ovCard(id, ROLE.neutral, [[name, ROLE.text, true], [interruptedText(c, vp) ?? "INTERRUPTED", ROLE.neutral],
       [`${done}/${total} TICKED · NO COORDINATOR`, ROLE.neutral]], { bar: tickBar(done, total, ROLE.neutral) }) };
   }
+  // the task the change is on, for the card's second line (a legacy task has no id: its number); the line is
+  // made of the parts there are
+  const at = vp ? nowTask(vp.tasks) : null;
+  const onTask = at ? `TASK ${at.id || at.n}` : "";
   if (cc.kind === "live") {
-    const at = vp ? nowTask(vp.tasks) : null;
-    const task = at ? `TASK ${at.id ?? at.n}` : "";
-    return { col: cc.col, el: ovCard(id, ROLE.working, [[name, ROLE.text, true], [[task, "WORKING"].filter(Boolean).join(" · "), ROLE.working],
+    return { col: cc.col, el: ovCard(id, ROLE.working, [[name, ROLE.text, true], [[onTask, "WORKING"].filter(Boolean).join(" · "), ROLE.working],
       [`${done}/${total} TICKED · NO COORDINATOR`, ROLE.neutral]], { bar: tickBar(done, total) }) };
   }
   if (cc.col === "working") {
     const st = coordStatus(c, path);
-    const task = st?.task ? up(st.task) : vp ? `TASK ${nowTask(vp.tasks)?.id ?? "?"}` : "";
-    return { col: cc.col, el: ovCard(id, ROLE.working, [[name, ROLE.text, true], [`COORD · ${task} · WORKING`, ROLE.working],
+    const task = typeof st?.task === "string" && st.task.trim() ? up(st.task.trim()) : onTask;
+    return { col: cc.col, el: ovCard(id, ROLE.working, [[name, ROLE.text, true], [["COORD", task, "WORKING"].filter(Boolean).join(" · "), ROLE.working],
       ["CLICK: COORDINATOR BELOW", ROLE.neutral]], { bar: tickBar(done, total), onClick: coord ? () => coord(false) : null }) };
   }
   return { col: cc.col, el: ovCard(id, ROLE.done, [[name, ROLE.text, true], [READY_TEXT, ROLE.done],
@@ -1176,7 +1256,7 @@ function changeCard(c, items, vp, path, i) {
 }
 
 // one row: the elbow part (head + open body) and its card in one of the three columns; `extra(open)` draws a
-// button on the head (it knows whether the head is black)
+// button on the head (it knows whether the head is black). `body` is a function: only the open row's is built.
 function ovRow(i, { open, onToggle, oval, label, extra = null, body = null, card = null }) {
   const head = h_flex().id(`bridge-ov-head-${i}`).w_full().h(ROW_OV).flex_none().gap(10).items_center().px(12)
     .bg(open ? ROLE.bg : ROLE.frame).text_color(open ? ROLE.active : ROLE.ink).cursor_pointer()
@@ -1185,7 +1265,7 @@ function ovRow(i, { open, onToggle, oval, label, extra = null, body = null, card
     .child(div().flex_1().min_w(0).truncate().text_size(TEXT_BODY).font_weight(700).child(up(label)))
     .when(!!extra, (el) => el.child(extra(open)))
     .child(div().flex_none().text_size(TEXT_BODY).font_weight(700).child(open ? "▾" : "▸"));
-  const frame = v_flex().flex_1().min_w(0).bg(ROLE.frame).child(head).when(open && !!body, (el) => el.child(body));
+  const frame = v_flex().flex_1().min_w(0).bg(ROLE.frame).child(head).when(open && !!body, (el) => el.child(body()));
   return h_flex().id(`bridge-ov-row-${i}`).w_full().flex_none().items_stretch()
     .child(elbowCell(frame))
     .child(div().w(GAP).flex_none())
@@ -1243,7 +1323,7 @@ function overviewView(w, now) {
     const isOpen = open === r.key;
     if (r.kind === "vision") {
       const ctx = r.context;
-      const body = ovBody(i, [
+      const body = () => ovBody(i, [
         ovLine("bridge-ov-lead", ctx?.lead || "NO VISION FOUND (README OR CONTEXT FILE)"),
         ...(ctx?.file ? [ovLine("bridge-ov-vision-file", ctx.file, { size: TEXT_MIN, dim: true })] : []),
       ]);
@@ -1262,16 +1342,16 @@ function overviewView(w, now) {
         extra: (onBlack) => ovButtons([
           r.legacy ? null : [`bridge-ov-spec-${i}`, "SPEC ▸", () => goChange(w, { mode: "spec", ctx: { kind: "change", name: c.name }, file: null })],
           [`bridge-ov-plan-${i}`, "PLAN ▸", () => goChange(w, { mode: "plan", ctx: { kind: "change", name: c.name }, file: null })]], onBlack),
-        body: changeBody(i, c, vp, w), card: changeCard(c, items, vp, o.path ?? w.cwd, i) }));
+        body: () => changeBody(i, c, vp, w), card: changeCard(c, items, vp, o.path ?? w.cwd, i) }));
     } else if (r.kind === "register") {
       const n = r.items.length;
-      const body = ovBody(i, n ? r.items.map((it, k) => ovLine(`bridge-ov-item-${k}`, itemLabel(it))) : [ovLine("bridge-ov-noitems", "NO OPEN ITEMS")]);
+      const body = () => ovBody(i, n ? r.items.map((it, k) => ovLine(`bridge-ov-item-${k}`, itemLabel(it))) : [ovLine("bridge-ov-noitems", "NO OPEN ITEMS")]);
       const card = n ? { col: "needs_you", el: ovCard(`bridge-ov-card-${i}`, ROLE.alert, [[registerSummary(r.items), ROLE.text, true]], { blink: true }) } : null;
       els.push(ovRow(i, { open: isOpen, onToggle: toggle(r.key), oval: ovOval(n ? ROLE.alert : ROLE.neutral, n > 0),
         label: `REGISTER · ${n ? `${n} OPEN ITEM${n > 1 ? "S" : ""}` : "NO OPEN ITEMS"}`, body, card }));
     } else if (r.kind === "capabilities") {
       const miss = new Set(r.missing);
-      const body = ovBody(i, r.list.map((c, k) => press(ovLine(`bridge-ov-cap-${k}`,
+      const body = () => ovBody(i, r.list.map((c, k) => press(ovLine(`bridge-ov-cap-${k}`,
         `→ ${c.path}${Number(c.requirements) ? ` · ${c.requirements} REQ` : ""}${miss.has(c.path) ? " · NOT IN VISION" : ""}`),
       () => goPlace(w, { mode: "spec", ctx: { kind: "capability", path: c.path }, file: null }))));
       const n = r.list.length, m = r.missing.length;
@@ -1281,8 +1361,8 @@ function overviewView(w, now) {
         label: `CAPABILITIES · ${n}${m ? ` · ${m} NOT IN VISION` : ""}`, body }));
     } else if (r.kind === "done") {
       const list = newestFirst(r.archived);
-      const body = ovBody(i, list.length ? list.map((a, k) => {
-        const el = ovLine(`bridge-ov-arch-${k}`, `☑ ${a.name}${a.date ? ` · ${a.date}` : ""}`);
+      const body = () => ovBody(i, list.length ? list.map((a, k) => {
+        const el = ovLine(`bridge-ov-arch-${k}`, `☑ ${a.name}${isArchiveDate(a.date) ? ` · ${a.date}` : ""}`);
         // an archive folder without a date has no path to read: listed, not pressable
         return isArchiveDate(a.date) ? press(el, () => goPlace(w, { mode: "spec", ctx: { kind: "change", name: a.name, archived: a.date }, file: null })) : el;
       })

@@ -193,7 +193,56 @@ what its arguments name, follows no link, and sets owner and mode only on the fi
 agents still need to add worktrees beside the repos; the sticky bit on that folder takes the renaming and
 replacing of other entries away from them. What that leaves is B8.
 
-Weighed and left, each recorded in `BUGS.md`:
+## What the review changed in the mod
+
+`plan.md` (Task 8) lists the 33 findings. The decisions behind the larger ones:
+
+**A place is the worktree, not the folder a terminal stands in.** The Bridge keys everything it keeps (the pick,
+the mode, the answers of all four endpoints) by the place it shows. For a space outside the fleet the place came
+from the first terminal's live folder, so a `cd docs` there was "another place": the pick was dropped, the mode
+reset and everything asked again. The poll now asks git for the top of the raw folder and keys by that; the draw
+resolves the same way without asking (what git answered for this folder, else the deepest known top the folder
+lies in). The bottom field's terminal is kept with its place and goes when the place changes.
+
+**One writer of the layout.** `layout()` carries which child the work area's stack shows, and `layout.set` writes
+it into the layout file. The bottom-field swap knew that (it sets the stack back to `main` for the file and selects
+the shown child again); the prompt fix did not, so after a restart of Striker with the board open the file named
+the board, and after the next app start a click on a space no longer brought the terminals back. Both go through
+`setLayout` now, which also does nothing in a check run of the mod. And `toTerminals` selects `main` whatever the
+keys say, so a layout file from before is repaired by the first click.
+
+**The frame redraws when something changed.** Every `setShared` redraws every part. Two polls wrote on every
+round: the fleet (its scan text holds the second of the scan) and the crew (tokens and "last seen" move while any
+agent works). The fleet is now written when its content changed, and the scan text counts only while the board,
+which alone shows it, is on screen; the crew is compared by what its rows show. Six of the nine parts also redrew
+every 15 s for a clock they do not show; only the top (its stardate), the board and the Bridge keep a timer. And
+while the system does not present the window (minimised, hidden, on macOS fully covered) no timer redraws and no
+poll asks; the first draw after that asks at once. With the reports of `striker serve` resting when nobody asks,
+a minimised Herdr now costs neither side anything. Left: painting the tree's marks as grouped paths and keeping
+its layout between draws (8.29); with the changes above the bottom field is drawn far less often, and the tree
+is small.
+
+**What the lead wrote is read as what it should be.** The status file is the agent's own writing and reaches the
+mod as it is. A `needs_you` that was a string threw inside `view()`, which the sidebar, the status row and the
+board all draw with: three blank parts until the file was repaired. Every field is now taken only in its shape
+(a list, a text or number, a progress with a total); anything else counts as missing.
+
+**Stale is said, not shown as fact.** When `striker serve` stops answering, the mod keeps the last answer. The
+board said STALE; the sidebar's slab and the status row went on pulsing "01 NEED YOU" from before. They now turn
+neutral and say STALE, and the crew's names are dropped after three minutes without an answer (they would
+otherwise stay on whatever terminals later carry those addresses).
+
+**A block that lost its end is changed.** The block diff marks what a hunk touches. A deletion at the very end or
+start of a block touches no line of the new block, so the block stayed "same" (and, for an end cut, its old
+version was drawn after it). Such a hunk now counts for the block it cut, by what the old text had there.
+
+**Fences are read one way, here too.** `docHeadings` and `taskSteps` follow the same rule as Striker's
+`internal/md` (mark and length, any indentation). And a WORKING card's `STEP n/m` comes from the ticks in the
+task's own plan text instead of Striker's count, which for an OpenSpec task is always one step.
+
+## Weighed and left
+
+From the review of fleet and relay, each recorded in `BUGS.md`:
 
 - Worktrees in a folder of the agents' own instead of beside the repo (B8): right, but it moves folders on the
   person's remote machine and changes `fleet.json`; that is the person's call.
@@ -256,6 +305,12 @@ board's lines, the prompt block and the layout all follow, and nothing else chan
   cache's ages, failures, shared read and pruning; worktrees sharing a repo; the reports' rest; the guard.
 - A new serve beside the running one (`--addr 127.0.0.1:7601 --no-relay`): the same answers, byte for byte, for a
   local repo with a worktree and a repo on another machine.
+- Go, fleet and relay: `pending` and `Resume`, answers and results repeated until they arrive, a send or a screen
+  only for the terminal that still is the agent, ids and quoted lines, the reader's memory, the brief that follows;
+  on this computer a test serve under a console host, which now ends with it.
+- `bridge.check.mjs`, from the review of the mod: cut blocks in the block diff, fences, a task's progress, undated
+  archives, the worktree top of a folder, Striker's own terminal, a local space of a remote repo's name, the
+  tree's sub-lanes and same-named plans.
 - `bridge.check.mjs`: every theme has every role as `#rrggbb`; `themeFor`; `setTheme` with made-up themes;
   `layouts/lcars.json` equals the generated layout; another theme changes colours only.
 - Static: the TypeScript check before and after; no hex colour outside `lcars/themes/`.

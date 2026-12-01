@@ -10,8 +10,8 @@ import { withPromptTerminal } from "./prompt.js";
 import { stardate } from "./stardate.js";
 import { ROLE, STATUS, WORD, TEXT_MIN, TEXT_BODY, TOUCH } from "./palette.js";
 import { KIND, boardCoords, asker, headLine } from "./board.js";
-import { crewEntry, strikerSelf } from "./space.js";
-import { openSpec } from "./bridge.js";
+import { crewEntry, strikerSelf, shortTokens } from "./space.js";
+import { openSpec, setLayout } from "./bridge.js";
 
 import { FLEET_KEY, VIEW_KEY } from "./keys.js";
 export { FLEET_KEY, VIEW_KEY };
@@ -29,7 +29,8 @@ const two = (n) => String(n).padStart(2, "0");
 let asking = 0; // when the last poll started; one at a time across this mod's copies
 export async function pollFleet() {
   if (asking && Date.now() - asking < 90000) return;
-  asking = Date.now();
+  // the guard is this poll's own: one that was given up on (a fetch that hangs) must not clear a later poll's
+  const mine = asking = Date.now();
   const prev = shared(FLEET_KEY);
   try {
     let next;
@@ -47,42 +48,57 @@ export async function pollFleet() {
     } catch {
       next = { ...(prev ?? {}), ok: false, error: "STRIKER SERVE NOT RUNNING", at: Date.now() };
     }
-    // only a visible change is written, so a quiet fleet never redraws the window: the payload
-    // without the volatile `at`/`updated`, or a changed scan text (the second of `updated`, STALE)
+    // Only a visible change is written, so a quiet fleet never redraws the window. What is visible: the payload
+    // without the volatile `at`/`updated`; and the scan text (the second of `updated`, STALE), which only the
+    // board shows, so it counts only while the board is on screen. Every write redraws every part of the frame.
     const core = (s) => JSON.stringify({ ...(s ?? {}), at: 0, updated: 0 });
-    if (core(next) !== core(prev) || (prev ? scanText(next, Date.now()) !== scanText(prev, Date.now()) : true)) setShared(FLEET_KEY, next);
+    const onBoard = shared(VIEW_KEY) === "board";
+    if (!prev || core(next) !== core(prev) || (onBoard && scanText(next, Date.now()) !== scanText(prev, Date.now()))) setShared(FLEET_KEY, next);
   } finally {
-    asking = 0;
+    if (asking === mine) asking = 0;
   }
 }
 
 // Striker's crew (names, ranks, model, tokens) for the sidebar's CREW rows, from /crew into shared "striker.crew";
-// written only when it changed. Striker not answering keeps the last answer (the rows fall back per agent).
+// written only when what the rows show changed (the answer also carries each agent's exact tokens, context and
+// last sign of life, which move with every poll while an agent works). Striker not answering keeps the last
+// answer for a while (the rows fall back per agent); after CREW_KEEP failed polls it is dropped: its names would
+// otherwise stay on whatever terminals later carry those addresses.
 export const CREW_KEY = "striker.crew";
 const CREW_URL = "http://127.0.0.1:7522/crew";
+const CREW_KEEP = 9; // failed polls in a row (three minutes) before the last crew is dropped
 let askingCrew = 0;
+let crewFails = 0;
+const crewShown = (crew) => JSON.stringify((crew?.agents ?? []).map((a) =>
+  [a?.address, a?.name, a?.rank, a?.role, a?.repo, a?.model, a?.tokens > 0 ? shortTokens(a.tokens) : ""]));
 export async function pollCrew() {
   if (askingCrew && Date.now() - askingCrew < 90000) return;
-  askingCrew = Date.now();
+  const mine = askingCrew = Date.now();
+  let ok = false;
   try {
     const r = await fetch(CREW_URL);
     if (!r.ok) return;
     const data = await r.json();
-    if (!data || !Array.isArray(data.agents)) return;
-    if (JSON.stringify(data) !== JSON.stringify(shared(CREW_KEY))) setShared(CREW_KEY, data);
+    // `error`: striker serve could not list the terminals; its empty list says nothing about the crew
+    if (!data || !Array.isArray(data.agents) || data.error) return;
+    ok = true;
+    if (crewShown(data) !== crewShown(shared(CREW_KEY))) setShared(CREW_KEY, data);
   } catch { /* striker serve not running or an old one without /crew */ } finally {
-    askingCrew = 0;
+    crewFails = ok ? 0 : crewFails + 1;
+    if (crewFails === CREW_KEEP && shared(CREW_KEY)) setShared(CREW_KEY, null);
+    if (askingCrew === mine) askingCrew = 0;
   }
 }
 
 // One repo, merged: the lead's live status from Herdr wins over the script's (it is instant); its coordinators
-// (one per change) with theirs. A coordinator that needs the person makes the repo need them too.
+// (one per change) with theirs. A coordinator that needs the person makes the repo need them too. The status file
+// is the lead's own writing, passed on as it is: every field is taken only in the shape it should have.
 function view(repo, live, nameOf = () => null) {
   const lead = repo.lead;
   const agent = lead ? live.get(lead.address) : null;
   const state = agent?.status ?? (lead?.state || null);
-  const st = repo.status && !repo.status.error ? repo.status : null;
-  const needs = (st?.needs_you ?? []).filter((n) => n && n.text);
+  const st = repo.status && typeof repo.status === "object" && !repo.status.error ? repo.status : null;
+  const needs = (Array.isArray(st?.needs_you) ? st.needs_you : []).filter((n) => n && n.text);
   const coords = boardCoords(repo, live, nameOf);
   const leadNeedy = needs.length > 0 || state === "blocked";
   const leadName = lead ? nameOf(lead.address) : null;
@@ -98,15 +114,19 @@ function crewNames() {
   };
 }
 
+// How many repos need the person, work, or exist. `stale`: the last ask of striker serve failed, so the counts
+// are from before and nobody knows whether a lead still waits (the sidebar and the status row say STALE instead
+// of calling the person).
 export function fleetCounts() {
   const f = shared(FLEET_KEY);
-  if (!f?.repos) return null;
+  if (!Array.isArray(f?.repos)) return null;
   const live = new Map(agents().map((a) => [a.address, a]));
-  const all = f.repos.map((r) => view(r, live));
+  const all = f.repos.filter((r) => r && typeof r === "object").map((r) => view(r, live));
   return {
     need: all.filter((v) => v.needy).length,
     working: all.filter((v) => !v.needy && v.state === "working").length,
     repos: all.length,
+    stale: f.ok === false,
   };
 }
 
@@ -115,10 +135,11 @@ export function fleetCounts() {
 export function showBoard(on) {
   setShared(VIEW_KEY, on ? "board" : null);
   run("layout.select", { stack: "work-view", child: on ? "striker-board" : "main" });
+  if (on) pollFleet(); // the board shows the time of the scan: ask now instead of at the next poll
 }
 // Striker: the Claude with the label striker.self (e.g. as the lead of herdr-mods), else the one in the space STRIKER
 const strikerAgent = () => {
-  const self = strikerSelf(terminals());
+  const self = strikerSelf(terminals(), agents().map((a) => a.address));
   if (self) {
     const want = parseAddress(self);
     return agents().find((a) => { const p = parseAddress(a.address, a.machine); return p.id === want.id && p.machine === want.machine; })
@@ -136,7 +157,7 @@ export function fixStrikerPrompt() {
   const { machine, id } = parseAddress(a.address, a.machine);
   if (machine) return;
   const next = withPromptTerminal(layout(), id);
-  if (next) run("layout.set", { layout: next });
+  if (next) setLayout(next); // not layout.set as it is: the file must not keep the board or the Bridge as shown
 }
 // On the board, Striker's prompt sits under it (the layout's striker-prompt block): give it the keyboard.
 // Elsewhere, go to Striker's own pane.
@@ -205,10 +226,16 @@ function progressRow(id, progress) {
 // what people read; name stays the key (ids, lead label, status file)
 const title = (repo) => repo.title || repo.name;
 
+// a status file's text as text: a string or a number as it is, anything else (an object, a list) not at all
+const words = (v) => (typeof v === "string" ? v.trim() : typeof v === "number" ? String(v) : "");
+// "UPDATED 5 MIN AGO", or nothing for a time that cannot be read
+const updated = (iso, now) => { const a = ago(iso, now); return a ? `UPDATED ${a}` : null; };
+
 function column(v, now) {
   const { repo, lead, state, st, needs, needy } = v;
   const id = `striker-${repo.name}`;
-  const phase = st?.phase ?? null;
+  const phase = words(st?.phase) || null;
+  const task = words(st?.task);
   // a finished task is done, whatever its lead does now
   const head = needy ? ROLE.alert : phase === "done" ? ROLE.done : STATUS[state] ?? ROLE.neutral;
   const word = phase === "done" ? "COMPLETE" : WORD[state] ?? up(state ?? "UNKNOWN");
@@ -236,10 +263,11 @@ function column(v, now) {
       .child(label("phase", ROLE.label)).child(phaseRow(id, phase))))
     .child(v_flex().w_full().gap(2)
       .child(label("task", ROLE.label))
-      .child(div().w_full().text_size(16).text_color(st?.task ? ROLE.text : ROLE.neutral).child(st?.task ?? "NO TASK")))
-    .when(!!st?.progress?.total, (e) => e.child(v_flex().w_full().gap(4).child(label("progress", ROLE.label)).child(progressRow(id, st.progress))))
-    .when(!!st?.note, (e) => e.child(v_flex().w_full().gap(2).child(label("status", ROLE.label))
-      .child(div().w_full().text_size(TEXT_BODY).text_color(ROLE.text).child(String(st.note)))))
+      .child(div().w_full().text_size(16).text_color(task ? ROLE.text : ROLE.neutral).child(task || "NO TASK")))
+    // the row only when there is one to draw (progressRow's own test)
+    .when(Number(st?.progress?.total) > 0, (e) => e.child(v_flex().w_full().gap(4).child(label("progress", ROLE.label)).child(progressRow(id, st.progress))))
+    .when(!!words(st?.note), (e) => e.child(v_flex().w_full().gap(2).child(label("status", ROLE.label))
+      .child(div().w_full().text_size(TEXT_BODY).text_color(ROLE.text).child(words(st.note)))))
     .when(!!repo.status?.error, (e) => e.child(div().w_full().text_size(TEXT_MIN).text_color(ROLE.alert).child(up(`STATUS: ${repo.status.error}`))))
     .when(!st && !repo.status?.error && !!lead, (e) => e.child(div().text_size(TEXT_MIN).text_color(ROLE.neutral).child("NO STATUS FILE YET")));
 
@@ -251,7 +279,7 @@ function column(v, now) {
         .child(div().text_size(TEXT_MIN).font_weight(700).text_color(ROLE.text).truncate()
           .child(`${v.leadName?.label ?? "LEAD"} · ${WORD[state] ?? up(state ?? "")}`))
         .child(div().text_size(TEXT_MIN).text_color(ROLE.neutral).truncate()
-          .child(up([lead.address, lead.msg, st?.updated ? `UPDATED ${ago(st.updated, now)}` : null].filter(Boolean).join(" · ")))))
+          .child(up([lead.address, words(lead.msg), updated(st?.updated, now)].filter(Boolean).join(" · ")))))
       .when(true, (e) => press(e, () => focusLead(lead.address)))
     : slab(`${id}-nolead`, ROLE.neutral, "no lead · ask striker", 30);
 
@@ -263,7 +291,7 @@ function column(v, now) {
       .child(v_flex().flex_1().min_w(0)
         .child(div().text_size(TEXT_MIN).font_weight(700).text_color(ROLE.text).truncate().child(c.label))
         .child(div().text_size(TEXT_MIN).text_color(ROLE.neutral).truncate()
-          .child(up([c.address, c.worktree, c.task, c.error ? `STATUS: ${c.error}` : null, c.updated ? `UPDATED ${ago(c.updated, now)}` : null]
+          .child(up([c.address, c.worktree, c.task, c.error ? `STATUS: ${c.error}` : null, updated(c.updated, now)]
             .filter(Boolean).join(" · ")))))
       .when(!!c.address, (e) => press(e, () => focusLead(c.address))))
     .children(c.needs.map((n, i) => h_flex().id(`${id}-coord-${k}-need-${i}`).w_full().gap(8).items_start().pl(20)
@@ -293,7 +321,7 @@ export function board(now) {
   // live agents with the cwd of their pane (agents() has none): a coordinator line names its worktree folder
   const cwds = new Map(panes().filter((p) => p.terminal).map((p) => [p.terminal, p.cwd ?? null]));
   const live = new Map(agents().map((a) => [a.address, { ...a, cwd: a.cwd ?? cwds.get(a.address) ?? null }]));
-  const all = (f?.repos ?? []).map((r) => view(r, live, crewNames()));
+  const all = (Array.isArray(f?.repos) ? f.repos : []).filter((r) => r && typeof r === "object").map((r) => view(r, live, crewNames()));
   const header = h_flex().w_full().h(56).flex_none().gap(GAP)
     .child(div().id("striker-title").flex_1().h_full().bg(ROLE.frame).rounded_tl(28).flex().items_end().justify_between()
       .px(14).pb(4).text_color(ROLE.ink).font_weight(700)
@@ -306,7 +334,8 @@ export function board(now) {
   const columns = !f
     ? div().flex_1().text_size(16).text_color(ROLE.neutral).child("SCANNING THE FLEET …")
     : all.length
-      ? h_flex().id("striker-columns").w_full().flex_1().min_h(0).gap(12).children(all.map((v) => column(v, now)))
+      // more repos than fit side by side (each column is at least 220 wide) scroll sideways
+      ? h_flex().id("striker-columns").w_full().flex_1().min_h(0).gap(12).overflow_x_scrollbar().children(all.map((v) => column(v, now)))
       : div().flex_1().text_size(16).text_color(ROLE.neutral).child("NO REPOS FROM STRIKER SERVE");
 
   return v_flex().id("striker-board").size_full().bg(ROLE.bg).gap(10).pt(4)

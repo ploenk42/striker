@@ -70,12 +70,21 @@ export function diffBlocks(base, text, hunks) {
     gone.add(i);
     out.push({ kind: "removed", md: b.md });
   });
-  // where a hunk sits in the working text: its first line, or between two lines for a pure deletion
-  const at = (h) => (h.nl > 0 ? h.ns : h.ns + 0.5);
+  // A pure deletion (no new lines) sits between two lines of the working text, after line ns. It changed the block
+  // that ends there when it cut that block's end off (the old block began before the deleted lines), and the
+  // block that starts after it when it cut that block's start off (the old block runs on past them). Whole blocks
+  // deleted between two others change neither.
+  const cutsEnd = (h) => h.nl === 0 && before.some((b) => b.start < h.os && b.end >= h.os);
+  const cutsStart = (h) => h.nl === 0 && before.some((b) => b.start <= h.os + h.ol - 1 && b.end > h.os + h.ol - 1);
+  // where a hunk sits in the working text: its first line; a pure deletion between two lines, or on the line
+  // before it when it cut that line's block (the old version then comes in before that block)
+  const at = (h) => (h.nl > 0 || cutsEnd(h) ? h.ns : h.ns + 0.5);
+  const changed = (b) => hs.some((h) => touches(b, h.ns, h.nl)
+    || (h.nl === 0 && ((b.end === h.ns && cutsEnd(h)) || (b.start === h.ns + 1 && cutsStart(h)))));
   let k = 0;
   for (const b of now) {
     while (k < hs.length && at(hs[k]) <= b.end) removed(hs[k++]);
-    out.push({ kind: hs.some((h) => touches(b, h.ns, h.nl)) ? "added" : "same", md: b.md, line: b.start });
+    out.push({ kind: changed(b) ? "added" : "same", md: b.md, line: b.start });
   }
   while (k < hs.length) removed(hs[k++]);
   return out;
