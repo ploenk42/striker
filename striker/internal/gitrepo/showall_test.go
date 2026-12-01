@@ -75,9 +75,18 @@ func TestShowAllRealRepo(t *testing.T) {
 func TestShowAllBadSizes(t *testing.T) {
 	f := &fakeGit{out: map[string]string{
 		"ls-tree -r -l -z main -- a.md": "100644 blob 0123 10\ta.md\x00",
-		"show --no-textconv main:a.md":  "short",
+		"show --no-textconv 0123":       "short", // the blob by the id the listing gave
 	}}
 	if _, err := (Repo{R: f, Dir: "/x"}).ShowAll("main", []string{"a.md"}); err == nil {
 		t.Fatal("want an error")
+	}
+	// the right size: the blob's bytes under its path
+	f = &fakeGit{out: map[string]string{
+		"ls-tree -r -l -z main -- a.md b.md": "100644 blob 0123 5\ta.md\x00100644 blob 4567 2\tb.md\x00",
+		"show --no-textconv 0123 4567":       "shortbb",
+	}}
+	got, err := (Repo{R: f, Dir: "/x"}).ShowAll("main", []string{"a.md", "b.md"})
+	if err != nil || string(got["a.md"]) != "short" || string(got["b.md"]) != "bb" {
+		t.Fatalf("got %q %v", got, err)
 	}
 }

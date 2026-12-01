@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/ploenk42/striker/striker/internal/gitrepo"
+	"github.com/ploenk42/striker/striker/internal/md"
 	"github.com/ploenk42/striker/striker/internal/openspec"
 	"github.com/ploenk42/striker/striker/internal/repoview"
 	"github.com/ploenk42/striker/striker/internal/status"
@@ -79,14 +80,9 @@ var (
 func visionLinks(text []byte, file string) []Link {
 	out := []Link{}
 	seen := map[string]bool{}
-	fence := false
-	for _, l := range mdLines(text) {
-		t := strings.TrimSpace(l)
-		if strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~") {
-			fence = !fence
-			continue
-		}
-		if fence {
+	var fence md.Fence
+	for _, l := range md.Lines(text) {
+		if fence.Line(l) {
 			continue
 		}
 		for _, m := range mdLinkRe.FindAllStringSubmatch(l, -1) {
@@ -173,14 +169,15 @@ type Item struct {
 	Kind   string `json:"kind,omitempty"`
 }
 
-// Parts are the repo parts beyond the repo view: the OpenSpec store of the
-// default branch (Has: openspec/ exists), the context and the REGISTER text.
+// Parts are the repo parts beyond the repo view: the capabilities of the
+// OpenSpec store on the default branch (Has: openspec/ exists there), the
+// context and the REGISTER text.
 type Parts struct {
-	Store    openspec.Store
-	Has      bool
-	Context  *Context
-	Register []byte
-	Warnings []string
+	Capabilities []openspec.Capability
+	Has          bool
+	Context      *Context
+	Register     []byte
+	Warnings     []string
 }
 
 // leadStatus is the part of a lead or coordinator status file read here.
@@ -299,7 +296,7 @@ func Build(v repoview.View, p Parts, live status.Repo) Overview {
 		}
 	}
 	if p.Has {
-		for _, c := range p.Store.Capabilities {
+		for _, c := range p.Capabilities {
 			o.Inventory.Capabilities = append(o.Inventory.Capabilities, Capability{Path: c.Path, Requirements: c.Requirements})
 		}
 	}
@@ -367,16 +364,12 @@ func FindContext(read func(file string) ([]byte, error)) *Context {
 	return nil
 }
 
-func mdLines(text []byte) []string {
-	return strings.Split(strings.ReplaceAll(string(text), "\r\n", "\n"), "\n")
-}
-
 // ContextFrom takes the first "# " heading as title (else the file name)
 // and the first paragraph of prose as lead. Front matter, headings, code,
 // images, HTML and blockquote-free decoration lines are skipped.
 func ContextFrom(text []byte, file string) *Context {
 	c := &Context{File: file, Links: visionLinks(text, file)}
-	ls := mdLines(text)
+	ls := md.Lines(text)
 	i := 0
 	if len(ls) > 0 && strings.TrimSpace(ls[0]) == "---" { // front matter
 		for i = 1; i < len(ls) && strings.TrimSpace(ls[i]) != "---"; i++ {
@@ -384,17 +377,14 @@ func ContextFrom(text []byte, file string) *Context {
 		i++
 	}
 	var para []string
-	fence := false
+	var fence md.Fence
 	for ; i < len(ls); i++ {
 		l := strings.TrimSpace(ls[i])
 		switch {
-		case strings.HasPrefix(l, "```") || strings.HasPrefix(l, "~~~"):
-			fence = !fence
-			if len(para) > 0 {
+		case fence.Line(ls[i]):
+			if len(para) > 0 { // code ends the paragraph
 				i = len(ls)
 			}
-			continue
-		case fence:
 			continue
 		case l == "":
 			if len(para) > 0 {
@@ -550,14 +540,29 @@ func splitID(s string) (id, anchor, rest string) {
 	return "", anchor, t
 }
 
+// cells splits a table row at its bars. A bar written as `\|` belongs to its
+// cell's text (the only way to put one into a table).
 func cells(row string) []string {
 	r := strings.TrimSpace(row)
-	r = strings.TrimSuffix(strings.TrimPrefix(r, "|"), "|")
-	out := strings.Split(r, "|")
-	for i := range out {
-		out[i] = strings.TrimSpace(out[i])
+	r = strings.TrimPrefix(r, "|")
+	if strings.HasSuffix(r, "|") && !strings.HasSuffix(r, `\|`) {
+		r = strings.TrimSuffix(r, "|")
 	}
-	return out
+	var out []string
+	var cell strings.Builder
+	for i := 0; i < len(r); i++ {
+		switch {
+		case r[i] == '\\' && i+1 < len(r) && r[i+1] == '|':
+			cell.WriteByte('|')
+			i++
+		case r[i] == '|':
+			out = append(out, strings.TrimSpace(cell.String()))
+			cell.Reset()
+		default:
+			cell.WriteByte(r[i])
+		}
+	}
+	return append(out, strings.TrimSpace(cell.String()))
 }
 
 // ParseRegister returns the unresolved entries of a REGISTER: under a
@@ -592,14 +597,10 @@ func ParseRegister(text []byte) []Item {
 	// header holds the cells of the current table's header row (the id-less
 	// row before a |---| line).
 	var header, lastRow []string
-	fence := false
-	for _, raw := range mdLines(text) {
+	var fence md.Fence
+	for _, raw := range md.Lines(text) {
 		l := strings.TrimSpace(raw)
-		if strings.HasPrefix(l, "```") || strings.HasPrefix(l, "~~~") {
-			fence = !fence
-			continue
-		}
-		if fence {
+		if fence.Line(raw) {
 			continue
 		}
 		if m := headRe.FindStringSubmatch(l); m != nil {

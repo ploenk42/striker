@@ -154,12 +154,19 @@ func TestRepoLeadWorkingNotInterrupted(t *testing.T) {
 }
 
 // wtGit answers rev-parse --show-toplevel with the directory asked, so any
-// worktree of the fake repo is a worktree top.
+// worktree of the fake repo is a worktree top; /w has branch c checked out,
+// every other directory main.
 type wtGit struct{ mapGit }
 
 func (g wtGit) Git(dir string, args ...string) ([]byte, error) {
-	if strings.Join(args, " ") == "rev-parse --show-toplevel" {
+	switch strings.Join(args, " ") {
+	case "rev-parse --show-toplevel":
 		return []byte(dir + "\n"), nil
+	case "branch --show-current":
+		if dir == "/w" {
+			return []byte("c\n"), nil
+		}
+		return []byte("main\n"), nil
 	}
 	return g.mapGit.Git(dir, args...)
 }

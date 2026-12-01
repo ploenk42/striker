@@ -333,6 +333,57 @@ func TestOpenSpecWarningsInView(t *testing.T) {
 	}
 }
 
+// seenGit is fakeGit that notes what it was asked.
+type seenGit struct {
+	fakeGit
+	calls []string
+}
+
+func (s *seenGit) Git(dir string, args ...string) ([]byte, error) {
+	s.calls = append(s.calls, strings.Join(args, " "))
+	return s.fakeGit.Git(dir, args...)
+}
+
+// An archived change whose branch still exists gets the branch's merge commit; an active change's branch does
+// not need one.
+func TestGatherMergeOnlyForArchived(t *testing.T) {
+	g := fakeGit{}
+	g["symbolic-ref --short refs/remotes/origin/HEAD"] = "origin/main\n"
+	g["log --format=%H%x1f%P%x1f%s%x1f%b%x1e -n 30 main"] = "m1\x1fc1 b1\x1fMerge old\x1f\x1e"
+	g["worktree list --porcelain"] = "worktree /r\nbranch refs/heads/main\n"
+	// plan branches are those with a worktree or pushed to origin
+	g["for-each-ref --format=%(refname:short) refs/heads refs/remotes/origin"] = "main\nold\nact\norigin/old\norigin/act\n"
+	ad, cd := "openspec/changes/archive/2026-11-01-old/", "openspec/changes/act/"
+	g["ls-tree -r --name-only main openspec/"] = ad + "tasks.md\n" + cd + "tasks.md\n"
+	g["show main:"+ad+"tasks.md"] = "- [x] 1 a\n"
+	g["show main:"+cd+"tasks.md"] = "- [ ] 1 a\n"
+	g["ls-tree -r --name-only act openspec/changes/act/"] = cd + "tasks.md\n"
+	g["show act:"+cd+"tasks.md"] = "- [x] 1 a\n"
+	g["rev-list --merges --ancestry-path old..main"] = "m1\n"
+	seen := &seenGit{fakeGit: g}
+	h := fakeHC{"ls --json": `{"terminals":[]}`}
+	in, err := Gather(gitrepo.Repo{R: seen, Dir: "/r"}, hc.Client{R: h}, &fakeGH{}, time.Unix(1, 0), Extra{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(in.Branches) != 2 || in.Branches[0].Name != "act" || in.Branches[0].Merge != "" ||
+		in.Branches[1].Name != "old" || in.Branches[1].Merge != "m1" {
+		t.Fatalf("branches = %+v", in.Branches)
+	}
+	for _, c := range seen.calls {
+		if strings.Contains(c, "rev-list") && strings.Contains(c, "act") || strings.Contains(c, "old openspec") {
+			t.Errorf("git asked %q", c)
+		}
+	}
+	v := Build(in)
+	if p := findPlan(t, v, "old"); p.MergePoint != "m1" {
+		t.Errorf("old merge point = %q", p.MergePoint)
+	}
+	if p := findPlan(t, v, "act"); p.Tasks[0].State != "done" {
+		t.Errorf("act task from its branch = %q", p.Tasks[0].State)
+	}
+}
+
 func TestGatherOpenSpec(t *testing.T) {
 	g := fakeGit{}
 	g["symbolic-ref --short refs/remotes/origin/HEAD"] = "origin/main\n"
@@ -343,26 +394,40 @@ func TestGatherOpenSpec(t *testing.T) {
 	g["ls-tree -r --name-only main openspec/"] = cd + ".openspec.yaml\n" + cd + "tasks.md\n"
 	g["show main:"+cd+".openspec.yaml"] = "schema: spec-driven\n"
 	g["show main:"+cd+"tasks.md"] = "- [ ] 1 a\n- [ ] 2 b\n"
-	g["ls-tree -r --name-only feat openspec/"] = cd + ".openspec.yaml\n" + cd + "tasks.md\n"
+	// of the branch feat only the change's own folder is read
+	g["ls-tree -r --name-only feat openspec/changes/feat/"] = cd + ".openspec.yaml\n" + cd + "tasks.md\n"
 	g["show feat:"+cd+".openspec.yaml"] = "schema: spec-driven\n"
 	g["show feat:"+cd+"tasks.md"] = "- [x] 1 a\n- [ ] 2 b\n"
-	// origin/pushed: the fake has no ls-tree answer, so the read fails:
-	// skipped with a warning.
-	g["rev-list --merges --ancestry-path feat..main"] = ""
+	g["log --format=%H%x1f%P%x1f%s%x1f%b%x1e -n 30 main..feat"] = "b1\x1fc1\x1fwip\x1f\x1e"
+	// origin/pushed is a branch no change names: the fake has no answer for it, and none is asked.
 	h := fakeHC{}
 	h["ls --json"] = `{"terminals":[{"address":"w:c"},{"address":"w:t"},{"address":"w:old"}]}`
 	h["get w:c --json"] = `{"address":"w:c","cwd":"/w","labels":{"striker.coordinator":"feat"},"status":{"state":"working"}}`
 	h["get w:t --json"] = `{"address":"w:t","cwd":"/w","labels":{"striker.task":"2","striker.topic":"feat","striker.role":"implementer"},"status":{"state":"blocked"}}`
 	h["get w:old --json"] = `{"address":"w:old","cwd":"/r","labels":{"striker.task":"#5"},"status":{"state":"idle"}}`
-	in, err := Gather(gitrepo.Repo{R: g, Dir: "/r"}, hc.Client{R: h}, &fakeGH{}, time.Unix(1, 0), Extra{})
+	seen := &seenGit{fakeGit: g}
+	in, err := Gather(gitrepo.Repo{R: seen, Dir: "/r"}, hc.Client{R: h}, &fakeGH{}, time.Unix(1, 0), Extra{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if in.OpenSpec == nil || len(in.OpenSpec.Changes) != 1 || !in.OpenSpec.Changes[0].Tasks[0].Done {
 		t.Fatalf("openspec = %+v, want feat with the branch's tick", in.OpenSpec)
 	}
-	if len(in.Warnings) != 1 || !strings.HasPrefix(in.Warnings[0], "openspec on origin/pushed unreadable: ") {
-		t.Errorf("warnings = %v, want the origin/pushed read warning", in.Warnings)
+	if len(in.Warnings) != 0 {
+		t.Errorf("warnings = %v", in.Warnings)
+	}
+	// Only the branch a change names is in the inputs, with its worktree and commits. Nothing is asked about
+	// origin/pushed, about the legacy docs, about merges (no archived change names a branch) or about origin
+	// (no task has an issue).
+	if len(in.Branches) != 1 || in.Branches[0].Name != "feat" || in.Branches[0].Worktree != "/w" || len(in.Branches[0].Commits) != 1 {
+		t.Errorf("branches = %+v", in.Branches)
+	}
+	for _, c := range seen.calls {
+		for _, no := range []string{"pushed", "docs/superpowers", "rev-list", "remote get-url"} {
+			if strings.Contains(c, no) {
+				t.Errorf("git asked %q", c)
+			}
+		}
 	}
 	wantC := []Coordinator{{Change: "feat", Address: "w:c", State: "working"}}
 	if !reflect.DeepEqual(in.Coordinators, wantC) {

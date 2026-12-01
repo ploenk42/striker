@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/ploenk42/striker/striker/internal/gitrepo"
+	"github.com/ploenk42/striker/striker/internal/md"
 	"github.com/ploenk42/striker/striker/internal/openspec"
 	"github.com/ploenk42/striker/striker/internal/plans"
 )
@@ -34,7 +35,11 @@ func rewrite(text string, pos, issue int) string {
 	idx, cur := 0, 0
 	hasDep := false
 	num := "#" + strconv.Itoa(issue)
+	var fence md.Fence
 	for i, l := range ls {
+		if fence.Line(l) { // as plans.ParsePlan reads it: a fenced line is no heading and no "Depends on"
+			continue
+		}
 		if strings.HasPrefix(l, "### ") || strings.HasPrefix(l, "## ") {
 			cur = 0
 			if m := headingRe.FindStringSubmatch(l); m != nil {

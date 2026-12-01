@@ -91,7 +91,53 @@ Files: `docs/lcars-colors.md`, new `docs-site/content/docs/reference/themes.mdx`
 ### Task 6: Review findings: the Go data path
 
 The reviewer's findings for `serve`, `bridge`, `overview`, `repoview`, `gitrepo`, `openspec`, `plans`, `graph`,
-`issues`. Each is traced in the code first; this section lists them with what was done, or why nothing was.
+`issues`. Each was traced in the code first; this section lists them with what was done, or why nothing was.
+`design.md` ("What the review changed in the Go data path") gives the reasons.
+
+| # | Finding | What was done |
+| --- | --- | --- |
+| 6.1 | Striker runs git as the person inside repos an agent can write, and git starts what a repo's config names: filters, diff drivers and textconv with `git diff`, the fsmonitor hook with every read of the index, gpg under `log.showSignature`, a pager | every git call carries `--no-pager -c core.fsmonitor=false -c log.showSignature=false -c core.quotePath=false`; `/doc` runs no `git diff` any more: `gitrepo.Diff` lines the HEAD version up with the working file |
+| 6.2 | a cached repo view answers however old it is (a night, a closed window) | beyond three minutes the ask waits for a new read (`cache`, `staleMax`) |
+| 6.3 | a line starting with `#` inside a code block ends a task's text (`openspec.planBodies`, `plans.ParsePlan`): the Bridge and `striker dispatch` got the task cut off at the first shell comment | `md.Fence`: a fenced line is no heading, step, task or requirement |
+| 6.4 | each worktree of a repo builds its own copy of the repo view, the parts and the lead's state | kept once per repo, under the main checkout (`Source.Place`) |
+| 6.5 | `Gather` reads the legacy docs of every branch and every branch's merge and commits, though `Build` ignores the first and most of the second for a repo with OpenSpec | with a store: no legacy docs; of the branches only those a change names (merge only for archived changes) |
+| 6.6 | the whole store of every branch is read to take one change's tasks from it | `openspec.ReadChange`: the change's folder, three files |
+| 6.7 | `/overview` reads the default branch's store a second time | the capabilities come with the read of the view (`RepoRead`) |
+| 6.8 | git quotes file names beyond ASCII in its listings; such files were never found | `core.quotePath=false` |
+| 6.9 | a store that cannot be read shows the repo as a legacy repo without a word | a warning names it |
+| 6.10 | a branch whose name starts with `-` reaches git as an option (`git log --output=<file>` writes a file) | `okRef`: such a name is no branch |
+| 6.11 | `/doc` reads a tracked symlink as the file it points at | only index modes 100644 and 100755 pass |
+| 6.12 | `/space` and `/overview` parse the whole `/repo` answer to get the view back | the view is kept beside the bytes |
+| 6.13 | the task texts of archived changes travel with every `/repo` | left: the PLAN of a finished change shows its steps, and the answer stays on the loopback |
+| 6.14 | asks for a repo that is being read each start their own read; a repo that fails is read by every ask | one read per key at a time; a failure answers for 5 s |
+| 6.15 | GitHub is asked for closed issues every minute, with or without issues | asked only when an unarchived task carries one |
+| 6.16 | cache keys are the request's own spelling, and no key is ever dropped | `key` (`local` is this machine, `normTop`); keys nobody asks for go once there are 256 |
+| 6.17 | a `/space` answer counts as new from the moment it is stored, after a slow read | a value is as old as the start of its read |
+| 6.18 | the space's branch is looked up in `git worktree list` by the spelling of the path | `git branch --show-current` in the worktree |
+| 6.19 | the repo tree mixes up an archived and an active change of the same name | a commit's owner is the plan, not its name; the unarchived change stands for the name |
+| 6.20 | a byte order mark hides a heading or task in line one | `md.Lines` drops it; `SetIssue` keeps it in the file |
+| 6.21 | `.openspec.yaml`: a block list under `x-depends_on` is not read, a comment becomes part of the branch | `ParseMeta` reads both |
+| 6.22 | `ParseSpec` takes title, headings and `Branch:` from code blocks | `md.Fence` |
+| 6.23 | a `\|` in a REGISTER table splits the cell | `cells` keeps it |
+| 6.24 | the main checkout: the first line of git's answer was taken, a relative path accepted | the last line, absolute paths only |
+| 6.25 | `ShowAll`: sizes and contents can come from two commits when the ref moves between its two calls | the blobs are shown by the ids of the listing |
+| 6.26 | a web page can make serve start git and hc (an image pointed at the loopback port carries the right Host); the guard refuses loopback addresses other than 127.0.0.1 | `hostGuard`: `Sec-Fetch-Site`, and the address serve listens on |
+| 6.27 | the reports are rebuilt every 20 s whether anyone reads them or not | rebuilt only while they are asked for (`serve`) |
+| 6.28 | a panic in a background read ends serve | cache and reports count it as a failed read |
+
+Files: `striker/internal/gitrepo/` (`gitrepo.go`, new `diff.go`), new `striker/internal/md/`,
+`striker/internal/openspec/openspec.go`, `plans/plans.go`, `issues/issues.go`, `overview/overview.go`,
+`repoview/gather.go`, `graph/graph.go`, `bridge/` (`bridge.go`, new `cache.go`, new `handler.go`),
+`serve/serve.go`, `cmd/striker/main.go`; tests beside each.
+
+1. Tests first for each row: the git argv, `Diff` against real `git diff -U0`, `md.Fence`, the parsers, `ReadChange`
+   (what it reads), `Gather` (which git calls it makes and which not), the cache (ages, failures, one shared read, a
+   panic, pruning), the handler (worktrees share a repo, one key per place, old views, failures), `serve` (builds
+   only while asked), the guard.
+2. Checked on real repos: the new serve on a second port (`striker serve --addr 127.0.0.1:7601 --no-relay`) gives
+   byte-identical `/repo`, `/overview` and `/space` answers to the old one for a local repo with a worktree and for
+   a repo on another machine. A first read of this repo's view took 2.8 s instead of 5.1 s; a worktree of it then
+   needs no read of its own (0.25 s for its two checks instead of another 5 s).
 
 ### Task 7: Review findings: fleet, relay, setup scripts and installers
 

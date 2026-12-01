@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/ploenk42/striker/striker/internal/bridge"
@@ -42,7 +43,7 @@ const usage = `usage:
   striker send <addr> --file <file>
   striker start-lead <repo>
   striker start-coordinator <repo> <change>
-  striker serve [--addr 127.0.0.1:7522]
+  striker serve [--addr 127.0.0.1:7522] [--no-relay]
   striker issues <change>
   striker issues <plan file>
   striker dispatch <role> <task id | #issue> --plan <change> [--dry-run]
@@ -487,23 +488,43 @@ func extraFor(c hc.Client, f fleet.Fleet, home, machine, path string) repoview.E
 	return x
 }
 
-// routes mounts /status and the bridge endpoints behind the Host guard.
-func routes(port string, statusH, bridgeH http.Handler) http.Handler {
+// routes mounts /status and the bridge endpoints behind the guard of the
+// listener at host:port.
+func routes(host, port string, statusH, bridgeH http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/status", statusH)
 	mux.Handle("/crew", statusH) // the serve.Server's second report
 	for _, p := range []string{"/repo", "/space", "/doc", "/overview"} {
 		mux.Handle(p, bridgeH)
 	}
-	return hostGuard(port, mux)
+	return hostGuard(host, port, mux)
 }
 
-// hostGuard answers 403 unless the Host header names the loopback listener
-// (127.0.0.1 or localhost on the listen port), which blocks DNS rebinding.
-func hostGuard(port string, next http.Handler) http.Handler {
+// hostGuard keeps web pages away from the loopback listener at host:port; it
+// answers 403
+//
+//   - unless the Host header names the listener (its address, or localhost,
+//     on the listen port). A page whose domain was re-pointed at 127.0.0.1
+//     (DNS rebinding) sends its own name.
+//   - when a browser says the request comes from another site
+//     (Sec-Fetch-Site other than "same-origin" or "none"). A page that points
+//     an image or a script at http://127.0.0.1:<port>/… sends the right Host;
+//     it could not read the answer, but every such request makes serve start
+//     git and hc. What the person types into the address bar is "none". The
+//     LCARS mod, curl and other clients that are no browsers send no such
+//     header.
+func hostGuard(host, port string, next http.Handler) http.Handler {
+	ok := map[string]bool{net.JoinHostPort(host, port): true, "localhost:" + port: true}
+	if host == "localhost" { // bound to whichever loopback address the name resolves to
+		ok["127.0.0.1:"+port], ok["[::1]:"+port] = true, true
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Host != "127.0.0.1:"+port && r.Host != "localhost:"+port {
+		if !ok[r.Host] {
 			http.Error(w, "forbidden host", http.StatusForbidden)
+			return
+		}
+		if s := r.Header.Get("Sec-Fetch-Site"); s != "" && s != "same-origin" && s != "none" {
+			http.Error(w, "forbidden: request from another site", http.StatusForbidden)
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -546,6 +567,7 @@ const reportCache = 5 * time.Second
 func runServe(c hc.Client, fleetPath string, args []string) int {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	addr := fs.String("addr", "127.0.0.1:7522", "listen address (loopback only)")
+	noRelay := fs.Bool("no-relay", false, "serve the reports and the Bridge only, carry out no requests")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
 		fmt.Fprint(os.Stderr, usage)
 		return 2
@@ -559,6 +581,13 @@ func runServe(c hc.Client, fleetPath string, args []string) int {
 		fmt.Fprintf(os.Stderr, "striker: serve only binds loopback addresses, not %q\n", host)
 		return 2
 	}
+	// The port first: a serve that cannot listen (another one is running) ends here, before it has started a
+	// relay tick, a watcher or any hc process.
+	ln, err := net.Listen("tcp", *addr)
+	if err != nil {
+		return fail(err)
+	}
+	defer ln.Close()
 	// The reports only read: they share hc's terminal listings for a few seconds instead of each starting hc once
 	// per terminal. The relay acts on what it reads and keeps the uncached client.
 	rc := hc.Client{R: hc.Cache(c.R, reportCache)}
@@ -576,13 +605,23 @@ func runServe(c hc.Client, fleetPath string, args []string) int {
 		uh, _ := os.UserHomeDir()
 		return crew.Build(rc, f, filepath.Join(uh, ".striker", "crew.json"), filepath.Join(uh, ".striker", "agents"), time.Now())
 	})
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	// SIGTERM is how launchd and systemd stop a service: end as on Ctrl-C, not in the middle of a request.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go s.Run(ctx)
-	if r, err := newRelay(c, fleetPath); err != nil {
-		fmt.Fprintln(os.Stderr, "striker: relay off:", err) // an unreadable ledger: better nothing than twice
+	if *noRelay {
+		fmt.Fprintln(os.Stderr, "striker: relay off (--no-relay)")
+	} else if unlock, err := lockRelay(); err != nil {
+		// Two relays would each carry out every request: two agents for one task. The ledger is one file per
+		// user whatever the address, so a second serve (another --addr) leaves the requests to the first.
+		fmt.Fprintln(os.Stderr, "striker: relay off: another striker serve carries out the requests:", err)
 	} else {
-		go r.Run(ctx, 10*time.Second)
+		defer unlock.Close()
+		if r, err := newRelay(c, fleetPath); err != nil {
+			fmt.Fprintln(os.Stderr, "striker: relay off:", err) // an unreadable ledger: better nothing than twice
+		} else {
+			go r.Run(ctx, 10*time.Second)
+		}
 	}
 	extra := func(machine, path string) repoview.Extra {
 		f, _ := fleet.Load(fleetPath) // once per request; no fleet: remote status dirs unknown, reported per coordinator
@@ -595,10 +634,24 @@ func runServe(c hc.Client, fleetPath string, args []string) int {
 		return status.For(rc, f, uh, machine, path)
 	}
 	bh := bridge.Handler(bridge.NewSource(rc, ghExec{hc.Exec{Bin: "gh"}}, extra, live))
-	srv := &http.Server{Addr: *addr, Handler: routes(port, s.Handler(), bh)}
+	srv := &http.Server{Handler: routes(host, port, s.Handler(), bh)}
 	go func() { <-ctx.Done(); srv.Close() }()
-	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return fail(err)
 	}
 	return 0
+}
+
+// lockRelay takes the lock that makes this process the one relay of the user: a file beside the ledger, held
+// for as long as the returned Closer is open (the system gives it back when the process ends, however it ends).
+func lockRelay() (io.Closer, error) {
+	uh, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
+	}
+	dir := filepath.Join(uh, ".striker")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	return relay.Lock(filepath.Join(dir, "relay.lock"))
 }

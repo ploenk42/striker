@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/ploenk42/striker/striker/internal/fleet"
+	"github.com/ploenk42/striker/striker/internal/gitrepo"
 	"github.com/ploenk42/striker/striker/internal/hc"
 )
 
@@ -127,7 +128,7 @@ func TestStartCoordinatorNonRootGit(t *testing.T) {
 	fl := fleet.Fleet{Repos: []fleet.Repo{{Name: "alpha", Machine: "remote1", Path: "/srv/alpha", User: ""}},
 		StatusDir: map[string]string{"remote1": "/var/striker"}}
 	f := baseHC("")
-	plain := "exec --on remote1 --cwd /srv/alpha git "
+	plain := gitrepo.RemoteGit("remote1", "/srv/alpha")
 	f.out[plain+"worktree list --porcelain"] = "worktree /srv/alpha\nbranch refs/heads/om\n"
 	f.out["file read --on remote1 /srv/alpha/openspec/changes/omega/.openspec.yaml"] = "x-branch: om\n"
 	f.out[plain+"rev-parse --show-toplevel"] = "/srv/alpha\n"

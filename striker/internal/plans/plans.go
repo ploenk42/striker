@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/ploenk42/striker/striker/internal/md"
 )
 
 // Spec is the parsed header of a design spec.
@@ -49,21 +51,20 @@ func Topic(file string) string {
 	return strings.TrimSuffix(b, "-design")
 }
 
-func lines(text []byte) []string {
-	s := strings.ReplaceAll(string(text), "\r\n", "\n")
-	s = strings.ReplaceAll(s, "\r", "\n")
-	return strings.Split(s, "\n")
-}
-
 func clean(s string) string {
 	return strings.TrimSpace(strings.Trim(strings.TrimSpace(s), "`*_"))
 }
 
-// ParseSpec reads title, dependencies, branch and "## " headings.
+// ParseSpec reads title, dependencies, branch and "## " headings; lines in
+// fenced code blocks are none of these.
 func ParseSpec(file string, text []byte) Spec {
 	s := Spec{Topic: Topic(file)}
 	gotDep, gotBranch := false, false
-	for _, l := range lines(text) {
+	var fence md.Fence
+	for _, l := range md.Lines(text) {
+		if fence.Line(l) {
+			continue
+		}
 		switch {
 		case strings.HasPrefix(l, "# ") && s.Title == "":
 			s.Title = strings.TrimSpace(l[2:])
@@ -89,16 +90,27 @@ func ParseSpec(file string, text []byte) Spec {
 	return s
 }
 
-// ParsePlan reads the plan title and its tasks.
+// ParsePlan reads the plan title and its tasks. A task's text runs to the
+// next "## " or "### " heading; a line inside a fenced code block is no
+// heading, no step and no "Depends on" (a quoted file or a shell snippet may
+// hold all three).
 func ParsePlan(file string, text []byte) Plan {
 	p := Plan{Topic: Topic(file)}
 	type raw struct {
 		task Task
 		body []string
+		code []bool // per body line: inside a fenced code block
 	}
 	var raws []*raw
 	var cur *raw
-	for _, l := range lines(text) {
+	var fence md.Fence
+	for _, l := range md.Lines(text) {
+		if fence.Line(l) {
+			if cur != nil {
+				cur.body, cur.code = append(cur.body, l), append(cur.code, true)
+			}
+			continue
+		}
 		if strings.HasPrefix(l, "### ") || strings.HasPrefix(l, "## ") {
 			cur = nil
 			if m := taskHeading.FindStringSubmatch(l); m != nil {
@@ -113,7 +125,7 @@ func ParsePlan(file string, text []byte) Plan {
 			continue
 		}
 		if cur != nil {
-			cur.body = append(cur.body, l)
+			cur.body, cur.code = append(cur.body, l), append(cur.code, false)
 			continue
 		}
 		if strings.HasPrefix(l, "# ") && p.Title == "" {
@@ -130,7 +142,10 @@ func ParsePlan(file string, text []byte) Plan {
 		t := r.task
 		t.Body = strings.TrimSpace(strings.Join(r.body, "\n"))
 		hasDep := false
-		for _, l := range r.body {
+		for i, l := range r.body {
+			if r.code[i] {
+				continue
+			}
 			if m := stepLine.FindStringSubmatch(l); m != nil {
 				t.StepsTotal++
 				if m[1] != " " {

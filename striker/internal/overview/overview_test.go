@@ -43,6 +43,25 @@ func TestRegisterOpenItems(t *testing.T) {
 	}
 }
 
+// A bar written `\|` is text of its cell, so the columns after it keep their place; a code block's lines are
+// no entries; a byte order mark hides no first heading.
+func TestRegisterCellsAndCode(t *testing.T) {
+	text := "\xef\xbb\xbf## Open items {#13}\n\n| ID | Item | Ruling |\n|---|---|---|\n" +
+		"| **OI-1** | **`a \\| b` is ambiguous** | — |\n" +
+		"| **OI-2** | **Settled** with `x \\| y` | Use x. |\n\n" +
+		"    ```\n| **OI-9** | **quoted row** | — |\n### OI-8 quoted heading\n    ```\n"
+	got := ParseRegister([]byte(text))
+	if !reflect.DeepEqual(ids(got), []string{"OI-1#13"}) || got[0].Title != "a | b is ambiguous" {
+		t.Fatalf("items = %+v", got)
+	}
+	if c := cells(`| a \| b | c\| |`); !reflect.DeepEqual(c, []string{"a | b", "c|"}) {
+		t.Errorf("cells = %q", c)
+	}
+	if c := ContextFrom([]byte("\xef\xbb\xbf# Title\n\nLead.\n"), "README.md"); c.Title != "Title" || c.Lead != "Lead." {
+		t.Errorf("context = %+v", c)
+	}
+}
+
 func TestRegisterGermanAndConflicts(t *testing.T) {
 	text := "## Offene Punkte\n\n### OP-1 Wohin mit den Logs\n\n### OP-2 Backup (erledigt)\n\n### OP-3 Port\n\nStatus: entschieden am 3.11.\n\n" +
 		"## Conflict register {#14}\n\n### CR-1 Python vs C++\n\n### CR-2 Resolved: clocks\n"
@@ -296,7 +315,7 @@ func TestOverviewInventory(t *testing.T) {
 		plans = append(plans, repoview.PlanView{Topic: "old" + string(rune('a'+i)), State: "done", Archived: "2026-10-" + string(rune('a'+i))})
 	}
 	v := repoview.View{Trunk: trunk, Plans: plans, Warnings: []string{"closed issues unavailable: x"}}
-	p := Parts{Has: true, Store: openspec.Store{Capabilities: []openspec.Capability{{Path: "bridge", Requirements: 3}}},
+	p := Parts{Has: true, Capabilities: []openspec.Capability{{Path: "bridge", Requirements: 3}},
 		Context: &Context{File: "README.md"}, Register: []byte("## Open items\n\n### OI-1 x\n")}
 	live := status.Repo{Coordinators: []status.Coord{
 		{Change: "striker-go-bundle", Address: "t7", State: "idle", Status: json.RawMessage(`{"needs_you":[{"kind":"frage","text":"Windows ok?"}]}`)},

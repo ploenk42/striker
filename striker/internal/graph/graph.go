@@ -164,22 +164,32 @@ func Layout(v repoview.View) Graph {
 
 	plans := append([]repoview.PlanView(nil), v.Plans...)
 	sort.SliceStable(plans, func(i, j int) bool { return plans[i].Topic < plans[j].Topic })
+	// A name may be used again: an archived change and a new one called the same. The one that is not archived
+	// is the one a dependency means and the one whose tasks are laid out; among archived ones the first (the
+	// newest) stands for the name.
 	byTopic := map[string]*repoview.PlanView{}
 	for i := range plans {
+		if old, ok := byTopic[plans[i].Topic]; ok && (!merged(old) || merged(&plans[i])) {
+			continue
+		}
 		byTopic[plans[i].Topic] = &plans[i]
 	}
 
 	// Merged plans claim their branch commits that are in the window and off
 	// the first-parent line: listed commits, and the side of their merge.
-	owner := map[string]string{}
-	claim := func(sha, topic string) bool {
-		if _, in := trunkCol[sha]; !in || chain[sha] || owner[sha] != "" {
+	// A commit's owner is the plan itself (its place in plans), not its name.
+	owner := map[string]int{}
+	claim := func(sha string, pi int) bool {
+		if _, in := trunkCol[sha]; !in || chain[sha] {
 			return false
 		}
-		owner[sha] = topic
+		if _, taken := owner[sha]; taken {
+			return false
+		}
+		owner[sha] = pi
 		return true
 	}
-	mergedG := map[string]int{}
+	mergedG := map[int]int{}
 	for i := range plans {
 		p := &plans[i]
 		if !merged(p) {
@@ -187,11 +197,11 @@ func Layout(v repoview.View) Graph {
 		}
 		got := false
 		for _, c := range p.Commits {
-			got = claim(c.SHA, p.Topic) || got
+			got = claim(c.SHA, i) || got
 		}
 		if mc, ok := byID[p.MergePoint]; ok && len(mc.Parents) > 1 {
 			for _, sha := range mc.Parents[1:] {
-				for claim(sha, p.Topic) {
+				for claim(sha, i) {
 					got = true
 					ps := byID[sha].Parents
 					if len(ps) == 0 {
@@ -202,15 +212,15 @@ func Layout(v repoview.View) Graph {
 			}
 		}
 		if got {
-			mergedG[p.Topic] = b.newGroup(p.Topic, p.Title, nil)
+			mergedG[i] = b.newGroup(p.Topic, p.Title, nil)
 		}
 	}
 	for i := 0; i < nt; i++ {
 		c := v.Trunk[nt-1-i]
 		n := Node{ID: commitID(c.SHA), Col: i, Kind: "commit", Issue: issueOf(c), Label: c.Subject}
 		g := -1
-		if t := owner[c.SHA]; t != "" {
-			n.Plan, n.State, g = t, byTopic[t].State, mergedG[t]
+		if pi, ok := owner[c.SHA]; ok {
+			n.Plan, n.State, g = plans[pi].Topic, plans[pi].State, mergedG[pi]
 		}
 		b.add(n, g)
 	}

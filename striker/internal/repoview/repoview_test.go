@@ -287,6 +287,7 @@ func TestGather(t *testing.T) {
 	g["log --format=%H%x1f%P%x1f%s%x1f%b%x1e -n 30 main"] = "c1\x1f\x1finit\x1f\x1e"
 	g["worktree list --porcelain"] = "worktree /r\nbranch refs/heads/main\n\nworktree /w\nbranch refs/heads/feat\n\nworktree /d\ndetached\n"
 	g["for-each-ref --format=%(refname:short) refs/heads refs/remotes/origin"] = "main\nfeat\nlonely\norigin/HEAD\norigin/main\norigin/pushed\n"
+	g["ls-tree -r --name-only main openspec/"] = "" // no OpenSpec store: the legacy docs count
 	g["ls-tree --name-only main "+sp] = sp + "2026-01-01-feat-design.md\n" + sp + "2026-01-01-old-design.md\n"
 	g["ls-tree --name-only main "+pl] = pl + "2026-01-01-feat.md\n"
 	g["show main:"+sp+"2026-01-01-feat-design.md"] = "# Feat main\n"
@@ -349,6 +350,17 @@ func TestGather(t *testing.T) {
 	if p.State != "active" || p.Coordinator != "w:t4" || p.Tasks[0].State != "needs_you" {
 		t.Errorf("feat = %q %q %+v", p.State, p.Coordinator, p.Tasks)
 	}
+	if len(in.Warnings) != 0 {
+		t.Errorf("warnings = %v", in.Warnings)
+	}
+
+	// A store that cannot be read now is named: the repo then shows its legacy docs, and the warning says why
+	// its changes are missing.
+	delete(g, "ls-tree -r --name-only main openspec/")
+	in, err = Gather(gitrepo.Repo{R: g, Dir: "/r"}, hc.Client{R: h}, gh, time.Unix(1, 0), Extra{})
+	if err != nil || len(in.Warnings) != 1 || !strings.HasPrefix(in.Warnings[0], "openspec on main unreadable: ") || in.OpenSpec != nil {
+		t.Errorf("unreadable store: %v warnings %v", err, in.Warnings)
+	}
 }
 
 // remoteGit serves fakeGit through hc's "exec --on <m> --cwd <dir> git ...".
@@ -371,7 +383,8 @@ func TestGatherRemoteNoOrigin(t *testing.T) {
 	g["log --format=%H%x1f%P%x1f%s%x1f%b%x1e -n 30 main"] = ""
 	g["worktree list --porcelain"] = "worktree /srv/r\nbranch refs/heads/main\n"
 	g["for-each-ref --format=%(refname:short) refs/heads refs/remotes/origin"] = "main\n"
-	repo := gitrepo.Repo{R: gitrepo.Remote{HC: remoteGit{prefix: "exec --on remote1 --cwd /srv/r git ", g: g}, Machine: "remote1"}, Dir: "/srv/r"}
+	g["ls-tree -r --name-only main openspec/"] = ""
+	repo := gitrepo.Repo{R: gitrepo.Remote{HC: remoteGit{prefix: gitrepo.RemoteGit("remote1", "/srv/r"), g: g}, Machine: "remote1"}, Dir: "/srv/r"}
 	h := fakeHC{}
 	h["ls --json"] = `{"terminals":[{"address":"remote1/w:t1"},{"address":"w:t2"},{"address":"other/w:t3"}]}`
 	h["get remote1/w:t1 --json"] = `{"address":"remote1/w:t1","cwd":"/srv/r","labels":{"striker.task":"5"}}`
@@ -403,6 +416,9 @@ func TestGatherSurvivesFailingGH(t *testing.T) {
 	g["worktree list --porcelain"] = "worktree /r\nbranch refs/heads/main\n"
 	g["for-each-ref --format=%(refname:short) refs/heads refs/remotes/origin"] = "main\n"
 	g["remote get-url origin"] = "git@github.com:o/r.git\n"
+	cd := "openspec/changes/c/"
+	g["ls-tree -r --name-only main openspec/"] = cd + "tasks.md\n"
+	g["show main:"+cd+"tasks.md"] = "- [ ] 1 a (#7)\n"
 	h := fakeHC{"ls --json": `{"terminals":[]}`}
 	in, err := Gather(gitrepo.Repo{R: g, Dir: "/r"}, hc.Client{R: h}, failGH{}, time.Unix(1, 0), Extra{})
 	if err != nil {
@@ -414,6 +430,21 @@ func TestGatherSurvivesFailingGH(t *testing.T) {
 	v := Build(in)
 	if len(v.Warnings) != 1 {
 		t.Errorf("view warnings = %v", v.Warnings)
+	}
+	// No task with an issue: GitHub is not asked at all (and so cannot fail).
+	g["show main:"+cd+"tasks.md"] = "- [ ] 1 a\n"
+	gh := &fakeGH{out: "[]"}
+	in, err = Gather(gitrepo.Repo{R: g, Dir: "/r"}, hc.Client{R: h}, gh, time.Unix(1, 0), Extra{})
+	if err != nil || gh.args != nil || len(in.Warnings) != 0 {
+		t.Errorf("no issues: %v, gh called with %v, warnings %v", err, gh.args, in.Warnings)
+	}
+	// An issue on a task of an archived change does not count either: those tasks are done.
+	delete(g, "show main:"+cd+"tasks.md")
+	ad := "openspec/changes/archive/2026-11-01-old/"
+	g["ls-tree -r --name-only main openspec/"] = ad + "tasks.md\n"
+	g["show main:"+ad+"tasks.md"] = "- [x] 1 a (#7)\n"
+	if _, err = Gather(gitrepo.Repo{R: g, Dir: "/r"}, hc.Client{R: h}, gh, time.Unix(1, 0), Extra{}); err != nil || gh.args != nil {
+		t.Errorf("archived issue: %v, gh called with %v", err, gh.args)
 	}
 	b, _ := json.Marshal(Build(Inputs{Default: "main"}))
 	if !strings.Contains(string(b), `"warnings":[]`) {

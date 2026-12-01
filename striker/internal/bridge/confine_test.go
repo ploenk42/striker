@@ -10,7 +10,7 @@ import (
 	"github.com/ploenk42/striker/striker/internal/hc"
 )
 
-// confGit answers git for a repo whose top is /r with one tracked file.
+// confGit answers git for a repo whose top is /r with one tracked file and one tracked link.
 type confGit struct{}
 
 func (confGit) Git(dir string, args ...string) ([]byte, error) {
@@ -24,14 +24,14 @@ func (confGit) Git(dir string, args ...string) ([]byte, error) {
 			return []byte("/r\n"), nil
 		}
 		return nil, errors.New("not a git repository")
-	case k == "ls-files --error-unmatch -- docs/a.md":
-		return []byte("docs/a.md\n"), nil
-	case strings.HasPrefix(k, "ls-files --error-unmatch"):
+	case k == "ls-files -s --error-unmatch -- docs/a.md":
+		return []byte("100644 0123456789abcdef 0\tdocs/a.md\n"), nil
+	case k == "ls-files -s --error-unmatch -- docs/link.md":
+		return []byte("120000 0123456789abcdef 0\tdocs/link.md\n"), nil
+	case strings.HasPrefix(k, "ls-files -s --error-unmatch"):
 		return nil, errors.New("pathspec did not match")
 	case strings.HasPrefix(k, "show HEAD:"):
 		return []byte("base"), nil
-	case strings.HasPrefix(k, "diff"):
-		return nil, nil
 	}
 	return nil, errors.New("fake git: " + k)
 }
@@ -56,6 +56,7 @@ func TestDocConfinement(t *testing.T) {
 		"/doc?path=/r&file=C:/x.md",
 		"/doc?path=/r&file=docs/a.txt",
 		"/doc?path=/r&file=docs/untracked.md",
+		"/doc?path=/r&file=docs/link.md", // a tracked link: reading it would read what it points at
 		"/doc?path=/r/sub&file=docs/a.md",
 		"/doc?path=/nowhere&file=docs/a.md",
 	}
@@ -64,6 +65,9 @@ func TestDocConfinement(t *testing.T) {
 		if code == 200 && !strings.Contains(body, `"error"`) {
 			t.Errorf("%s: accepted: %d %s", u, code, body)
 		}
+	}
+	if _, body := rec("/doc?path=/r&file=docs/link.md"); !strings.Contains(body, "not a plain file") {
+		t.Errorf("link: %s", body)
 	}
 	code, body := rec("/doc?path=/r&file=docs/a.md")
 	if code != 200 || strings.Contains(body, `"error"`) || !strings.Contains(body, `"text":"text"`) {

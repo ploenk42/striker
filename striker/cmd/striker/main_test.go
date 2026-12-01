@@ -14,7 +14,7 @@ import (
 )
 
 func TestHostGuard(t *testing.T) {
-	h := hostGuard("7522", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	h := hostGuard("127.0.0.1", "7522", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	for host, want := range map[string]int{
 		"127.0.0.1:7522": 200,
 		"localhost:7522": 200,
@@ -22,6 +22,7 @@ func TestHostGuard(t *testing.T) {
 		"evil.com":       403,
 		"127.0.0.1":      403,
 		"127.0.0.1:80":   403,
+		"[::1]:7522":     403, // not the address this listener is bound to
 		"":               403,
 	} {
 		for _, path := range []string{"/status", "/doc", "/space", "/overview"} {
@@ -32,6 +33,44 @@ func TestHostGuard(t *testing.T) {
 			if rec.Code != want {
 				t.Errorf("Host %q %s: %d, want %d", host, path, rec.Code, want)
 			}
+		}
+	}
+	// the guard knows the address it listens on: also another loopback address than 127.0.0.1
+	for _, c := range []struct{ host, header string }{
+		{"::1", "[::1]:7522"}, {"::1", "localhost:7522"}, {"127.0.0.2", "127.0.0.2:7522"},
+		{"localhost", "127.0.0.1:7522"}, {"localhost", "[::1]:7522"},
+	} {
+		g := hostGuard(c.host, "7522", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+		req := httptest.NewRequest("GET", "/status", nil)
+		req.Host = c.header
+		rec := httptest.NewRecorder()
+		g.ServeHTTP(rec, req)
+		if rec.Code != 200 {
+			t.Errorf("listening on %s, Host %q: %d", c.host, c.header, rec.Code)
+		}
+	}
+}
+
+// A web page cannot make serve work: a browser names the site a request comes from, and only the person's own
+// (the address bar, a page of the listener) and clients that are no browsers pass.
+func TestGuardRefusesOtherSites(t *testing.T) {
+	h := hostGuard("127.0.0.1", "7522", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	for site, want := range map[string]int{
+		"":            200, // the LCARS mod, curl
+		"none":        200, // typed into the address bar
+		"same-origin": 200,
+		"cross-site":  403, // <img src="http://127.0.0.1:7522/repo?…"> on any web page
+		"same-site":   403, // a page served from another port of this computer
+	} {
+		req := httptest.NewRequest("GET", "/repo?machine=remote1&path=/srv/alpha", nil)
+		req.Host = "127.0.0.1:7522"
+		if site != "" {
+			req.Header.Set("Sec-Fetch-Site", site)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Errorf("Sec-Fetch-Site %q: %d, want %d", site, rec.Code, want)
 		}
 	}
 }
@@ -146,7 +185,7 @@ func (m mapHC) Run(args ...string) ([]byte, error) {
 // guard of the bridge.
 func TestOverviewEndpointGuards(t *testing.T) {
 	bh := bridge.Handler(bridge.NewSource(hc.Client{R: mapHC{}}, nil, nil, nil))
-	h := routes("7522", http.NotFoundHandler(), bh)
+	h := routes("127.0.0.1", "7522", http.NotFoundHandler(), bh)
 	notRepo := t.TempDir()
 	for _, tc := range []struct {
 		host string
