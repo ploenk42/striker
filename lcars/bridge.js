@@ -215,20 +215,16 @@ export async function pollBridge() {
   }
 }
 const POLL_ERROR_KEY = "bridge.poll_error";
-const POLL_AT_KEY = "bridge.poll_at"; // { t, step }: how far the last poll got, shown while the Bridge scans
-const mark = (step) => setShared(POLL_AT_KEY, { t: Date.now(), step });
 
 async function pollOnce() {
   let mode = shared(BRIDGE_KEY);
   if (!mode) { lastMode = null; lastPlace = null; return; }
   const w = where();
-  if (!w) { mark("NO PLACE"); return; }
-  if (asking && Date.now() - asking < 30000) { mark(`BUSY ${Math.round((Date.now() - asking) / 1000)}S`); return; }
+  if (!w) return;
+  if (asking && Date.now() - asking < 30000) return;
   asking = Date.now();
   try {
-    mark("TOPLEVEL");
     const path = await toplevel(w.machine, w.cwd);
-    mark(`MODE ${path}`);
     const key = `${w.machine ?? ""}|${w.cwd}`;
     if (lastPlace !== null && lastPlace !== key) {
       // a pick made for the new place (a board entry opened it at a document) keeps it and its mode
@@ -244,7 +240,6 @@ async function pollOnce() {
       if (shared(BRIDGE_KEY) === mode && want !== mode) { setShared(BRIDGE_KEY, want); mode = want; }
     }
     lastPlace = key;
-    mark("ASKING");
     const q = `machine=${encodeURIComponent(w.machine ?? "")}&path=${encodeURIComponent(path)}`;
     const now = Date.now();
     if (due.space.key !== key || now - due.space.at >= SPACE_POLL) {
@@ -285,7 +280,6 @@ async function pollOnce() {
       }
     }
     lastMode = mode;
-    mark("DONE");
   } finally {
     asking = 0;
   }
@@ -860,9 +854,7 @@ export function bridge(now, scroll) {
   const st = shared(SPACE_KEY);
   if (!samePlace(st, w)) {
     const err = shared(POLL_ERROR_KEY);
-    const at = shared(POLL_AT_KEY);
-    const seen = at ? `LAST POLL ${at.step} ${Math.round((Date.now() - at.t) / 1000)} S AGO` : "NO POLL YET";
-    return notice(err ? `POLL FAILED: ${err}` : `SCANNING … (${seen})`, err ? ROLE.alert : ROLE.neutral);
+    return notice(err ? `POLL FAILED: ${err}` : "SCANNING …", err ? ROLE.alert : ROLE.neutral);
   }
   const data = st.data;
   if (!data) {
