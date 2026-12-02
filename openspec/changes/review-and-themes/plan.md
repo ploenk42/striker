@@ -287,7 +287,12 @@ CLI, the labels, the status file and security; tests beside the Go files (new `b
 2. 9.7 rests on hc's own description of its API (`hc schema`), not on a machine that was cut off: no machine
    was disconnected to look. What hc answers to `hc get` for a terminal of such a machine is not known; the
    code takes neither answer for "gone".
-3. Not run here, as in Task 7: `awayteam.sh`.
+3. Checked on real repos again, with the new serve on a second port beside the running one (as in Task 6): for a
+   local repo with a worktree and for a repo on another machine `/repo`, `/overview` and `/space` are the same
+   byte for byte, and so is `/doc` for six documents. `/doc` for `*.md` is refused as not tracked; the running
+   serve let the name pass and failed only at opening a file so named. (The first answers of the running serve
+   differed: its repo view was hours old, which is 6.2.)
+4. Not run here, as in Task 7: `awayteam.sh`.
 
 The mod:
 
