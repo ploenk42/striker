@@ -30,7 +30,8 @@ hc label t16 striker.self=1
 ## striker.lead
 
 `striker.lead=<repo>` marks the lead of a repo. `striker start-lead` sets it and refuses to start a second lead for a repo
-that already has a terminal with it. An existing Claude becomes a lead when the label is set by hand and the brief is
+that already has a terminal with it, and also while hc has no line to the repo's machine (it then lists none of that
+machine's terminals, labelled or not). An existing Claude becomes a lead when the label is set by hand and the brief is
 sent:
 
 ```text

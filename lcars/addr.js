@@ -28,7 +28,8 @@ export function parseAddress(address, machine = null) {
   return { machine: machineName(s.slice(0, i)), id: s.slice(i + 1) };
 }
 
-const FINISHED = new Set(["finished", "exited", "dead", "killed", "gone"]);
+// the states herdr lists a terminal with that has ended
+export const FINISHED = new Set(["finished", "exited", "dead", "killed", "gone"]);
 
 // Whether the terminal at `address` (on `machine` when the address is bare) is "live", "gone" or "unknown",
 // judged from `list` (herdr's terminals(): { address, machine?, state? }). It is "gone" only when it is positively

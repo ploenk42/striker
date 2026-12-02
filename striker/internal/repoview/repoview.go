@@ -103,6 +103,8 @@ type PlanView struct {
 	Archived string `json:"archived"`
 	// Toc lists the "## " headings of proposal.md then design.md.
 	Toc []string `json:"toc"`
+	// Capabilities are the capability paths of the change's spec deltas, never null.
+	Capabilities []string `json:"capabilities"`
 	// InterruptedAt is the id of the interrupted task, "" if none.
 	InterruptedAt string `json:"interrupted_at"`
 	// Legacy marks plans read from docs/superpowers (no openspec/).
@@ -209,6 +211,8 @@ func buildPlan(in Inputs, topic string, specs map[string]plans.Spec, pls map[str
 		Commits:   []gitrepo.Commit{},
 		Toc:       []string{},
 		Legacy:    true,
+
+		Capabilities: []string{},
 	}
 	switch {
 	case hasSpec && s.Title != "":

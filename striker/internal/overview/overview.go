@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/ploenk42/striker/striker/internal/gitrepo"
+	"github.com/ploenk42/striker/striker/internal/md"
 	"github.com/ploenk42/striker/striker/internal/openspec"
 	"github.com/ploenk42/striker/striker/internal/repoview"
 	"github.com/ploenk42/striker/striker/internal/status"
@@ -51,11 +52,64 @@ type Briefing struct {
 	Commits  []gitrepo.Commit `json:"commits"`
 }
 
-// Context is the title and first paragraph of the repo's context file.
+// Context is the title and first paragraph of the repo's context file and
+// its links to capability specs.
 type Context struct {
 	File  string `json:"file"`
 	Title string `json:"title"`
 	Lead  string `json:"lead"`
+	Links []Link `json:"links"`
+}
+
+// Link is a link of the vision to a capability spec; Path is the capability
+// path (openspec/specs/<path>/spec.md).
+type Link struct {
+	Title string `json:"title"`
+	Path  string `json:"path"`
+}
+
+var (
+	// an inline link: [text](path), the path also in <angle brackets>, and an optional "title" after it
+	mdLinkRe  = regexp.MustCompile(`\[([^\]]+)\]\(\s*<?([^)\s>]+)>?(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)`)
+	schemeRe  = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:`)
+	capSpecRe = regexp.MustCompile(`^openspec/specs/(.+)/spec\.md$`)
+)
+
+// visionLinks returns the relative Markdown links of text (outside code
+// fences) that point at a capability spec, once per capability, in order.
+func visionLinks(text []byte, file string) []Link {
+	out := []Link{}
+	seen := map[string]bool{}
+	var fence md.Fence
+	for _, l := range md.Lines(text) {
+		if fence.Line(l) {
+			continue
+		}
+		for _, m := range mdLinkRe.FindAllStringSubmatch(l, -1) {
+			href := m[2]
+			if schemeRe.MatchString(href) {
+				continue
+			}
+			if i := strings.IndexAny(href, "#?"); i >= 0 {
+				href = href[:i]
+			}
+			if href == "" {
+				continue
+			}
+			// a path from the repo's top (/openspec/…), else relative to the vision file's folder
+			p := path.Clean(strings.TrimLeft(href, "/"))
+			if !strings.HasPrefix(href, "/") {
+				p = path.Clean(path.Join(path.Dir(file), href))
+			}
+			cm := capSpecRe.FindStringSubmatch(p)
+			if cm == nil || seen[cm[1]] {
+				continue
+			}
+			seen[cm[1]] = true
+			out = append(out, Link{Title: plain(m[1]), Path: cm[1]})
+		}
+	}
+	return out
 }
 
 type Inventory struct {
@@ -81,14 +135,17 @@ type Change struct {
 	InterruptedAt string   `json:"interrupted_at"`
 	DependsOn     []string `json:"depends_on"`
 	Branch        string   `json:"branch"`
+	// Capabilities are the capability paths of the change's spec deltas.
+	Capabilities []string `json:"capabilities"`
 	// Live: someone works on the change now (coordinator, task agent, or the
 	// lead working on it).
 	Live bool `json:"live"`
 }
 
 type Archived struct {
-	Name string `json:"name"`
-	Date string `json:"date"`
+	Name         string   `json:"name"`
+	Date         string   `json:"date"`
+	Capabilities []string `json:"capabilities"`
 }
 
 // Legacy is a spec/plan topic of a repo without openspec/ (read-only).
@@ -112,14 +169,15 @@ type Item struct {
 	Kind   string `json:"kind,omitempty"`
 }
 
-// Parts are the repo parts beyond the repo view: the OpenSpec store of the
-// default branch (Has: openspec/ exists), the context and the REGISTER text.
+// Parts are the repo parts beyond the repo view: the capabilities of the
+// OpenSpec store on the default branch (Has: openspec/ exists there), the
+// context and the REGISTER text.
 type Parts struct {
-	Store    openspec.Store
-	Has      bool
-	Context  *Context
-	Register []byte
-	Warnings []string
+	Capabilities []openspec.Capability
+	Has          bool
+	Context      *Context
+	Register     []byte
+	Warnings     []string
 }
 
 // leadStatus is the part of a lead or coordinator status file read here.
@@ -194,6 +252,10 @@ func Build(v repoview.View, p Parts, live status.Repo) Overview {
 	}
 	if p.Context == nil {
 		o.Warnings = append(o.Warnings, "NO VISION FILE")
+	} else if p.Context.Links == nil {
+		c := *p.Context
+		c.Links = []Link{}
+		o.Context = &c
 	}
 
 	// Briefing.
@@ -234,7 +296,7 @@ func Build(v repoview.View, p Parts, live status.Repo) Overview {
 		}
 	}
 	if p.Has {
-		for _, c := range p.Store.Capabilities {
+		for _, c := range p.Capabilities {
 			o.Inventory.Capabilities = append(o.Inventory.Capabilities, Capability{Path: c.Path, Requirements: c.Requirements})
 		}
 	}
@@ -245,12 +307,13 @@ func Build(v repoview.View, p Parts, live status.Repo) Overview {
 			o.Inventory.Legacy = append(o.Inventory.Legacy, Legacy{Name: pv.Topic, Title: pv.Title, State: pv.State,
 				Done: done, Total: total, Spec: pv.Spec, Plan: pv.Plan})
 		case pv.Archived != "":
-			o.Inventory.Archived = append(o.Inventory.Archived, Archived{Name: pv.Topic, Date: pv.Archived})
+			o.Inventory.Archived = append(o.Inventory.Archived, Archived{Name: pv.Topic, Date: pv.Archived,
+				Capabilities: append([]string{}, pv.Capabilities...)})
 		default:
 			done, total := doneTotal(pv.Tasks)
 			c := Change{Name: pv.Topic, State: pv.State, Done: done, Total: total, Worktree: pv.Worktree,
 				InterruptedAt: pv.InterruptedAt, DependsOn: append([]string{}, pv.DependsOn...), Branch: pv.Branch,
-				Live: pv.Live}
+				Live: pv.Live, Capabilities: append([]string{}, pv.Capabilities...)}
 			if pv.Coordinator != "" {
 				a := pv.Coordinator
 				c.Agent = &a
@@ -301,16 +364,12 @@ func FindContext(read func(file string) ([]byte, error)) *Context {
 	return nil
 }
 
-func mdLines(text []byte) []string {
-	return strings.Split(strings.ReplaceAll(string(text), "\r\n", "\n"), "\n")
-}
-
 // ContextFrom takes the first "# " heading as title (else the file name)
 // and the first paragraph of prose as lead. Front matter, headings, code,
 // images, HTML and blockquote-free decoration lines are skipped.
 func ContextFrom(text []byte, file string) *Context {
-	c := &Context{File: file}
-	ls := mdLines(text)
+	c := &Context{File: file, Links: visionLinks(text, file)}
+	ls := md.Lines(text)
 	i := 0
 	if len(ls) > 0 && strings.TrimSpace(ls[0]) == "---" { // front matter
 		for i = 1; i < len(ls) && strings.TrimSpace(ls[i]) != "---"; i++ {
@@ -318,17 +377,14 @@ func ContextFrom(text []byte, file string) *Context {
 		i++
 	}
 	var para []string
-	fence := false
+	var fence md.Fence
 	for ; i < len(ls); i++ {
 		l := strings.TrimSpace(ls[i])
 		switch {
-		case strings.HasPrefix(l, "```") || strings.HasPrefix(l, "~~~"):
-			fence = !fence
-			if len(para) > 0 {
+		case fence.Line(ls[i]):
+			if len(para) > 0 { // code ends the paragraph
 				i = len(ls)
 			}
-			continue
-		case fence:
 			continue
 		case l == "":
 			if len(para) > 0 {
@@ -484,14 +540,29 @@ func splitID(s string) (id, anchor, rest string) {
 	return "", anchor, t
 }
 
+// cells splits a table row at its bars. A bar written as `\|` belongs to its
+// cell's text (the only way to put one into a table).
 func cells(row string) []string {
 	r := strings.TrimSpace(row)
-	r = strings.TrimSuffix(strings.TrimPrefix(r, "|"), "|")
-	out := strings.Split(r, "|")
-	for i := range out {
-		out[i] = strings.TrimSpace(out[i])
+	r = strings.TrimPrefix(r, "|")
+	if strings.HasSuffix(r, "|") && !strings.HasSuffix(r, `\|`) {
+		r = strings.TrimSuffix(r, "|")
 	}
-	return out
+	var out []string
+	var cell strings.Builder
+	for i := 0; i < len(r); i++ {
+		switch {
+		case r[i] == '\\' && i+1 < len(r) && r[i+1] == '|':
+			cell.WriteByte('|')
+			i++
+		case r[i] == '|':
+			out = append(out, strings.TrimSpace(cell.String()))
+			cell.Reset()
+		default:
+			cell.WriteByte(r[i])
+		}
+	}
+	return append(out, strings.TrimSpace(cell.String()))
 }
 
 // ParseRegister returns the unresolved entries of a REGISTER: under a
@@ -526,14 +597,10 @@ func ParseRegister(text []byte) []Item {
 	// header holds the cells of the current table's header row (the id-less
 	// row before a |---| line).
 	var header, lastRow []string
-	fence := false
-	for _, raw := range mdLines(text) {
+	var fence md.Fence
+	for _, raw := range md.Lines(text) {
 		l := strings.TrimSpace(raw)
-		if strings.HasPrefix(l, "```") || strings.HasPrefix(l, "~~~") {
-			fence = !fence
-			continue
-		}
-		if fence {
+		if fence.Line(raw) {
 			continue
 		}
 		if m := headRe.FindStringSubmatch(l); m != nil {

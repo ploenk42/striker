@@ -19,6 +19,7 @@ type fakeHC struct {
 	state    string
 	lsErr    error
 	labelErr error
+	finished bool // the started terminal's program has ended
 }
 
 func (f *fakeHC) Run(args ...string) ([]byte, error) {
@@ -33,6 +34,9 @@ func (f *fakeHC) Run(args ...string) ([]byte, error) {
 		}
 		return []byte(`{"terminals":[]}`), nil
 	case "get":
+		if f.finished {
+			return []byte(`{"address":"m/t9","state":"finished","reason":"exited","status":null}`), nil
+		}
 		return []byte(`{"address":"m/t9","status":{"state":"` + f.state + `"}}`), nil
 	case "label":
 		return nil, f.labelErr
@@ -168,6 +172,48 @@ func TestStartLeadRootArgv(t *testing.T) {
 	}
 }
 
+// B1: a repo on this computer needs no status_dir entry; its lead's status file is under ~/.striker/status, where
+// the status report reads it. A repo on another machine without one fails before anything is started.
+func TestStartLeadLocalStatusFile(t *testing.T) {
+	uh, err := os.UserHomeDir()
+	if err != nil {
+		t.Skip(err)
+	}
+	local := fleet.Repo{Name: "loc", Path: "/Users/you/loc", Space: "loc"}
+	got, err := StatusFile(fleet.Fleet{}, local, uh)
+	if want := filepath.Join(uh, ".striker", "status", "loc.json"); err != nil || got != want {
+		t.Fatalf("local: %q %v, want %q", got, err, want)
+	}
+	// an entry for "" (the workaround so far) still wins
+	got, _ = StatusFile(fleet.Fleet{StatusDir: map[string]string{"": "/custom"}}, local, uh)
+	if got != "/custom/loc.json" {
+		t.Fatalf("explicit local dir: %q", got)
+	}
+	if _, err := StatusFile(fleet.Fleet{}, fleet.Repo{Name: "beta", Machine: "remote1"}, uh); err == nil {
+		t.Fatal("remote repo without status_dir: no error")
+	}
+
+	f := &fakeHC{state: "idle"}
+	ran := 0
+	run := func(a ...string) ([]byte, error) { ran++; return []byte(`{"terminal":"t9"}`), nil }
+	brief := filepath.Join(t.TempDir(), "lead.md")
+	os.WriteFile(brief, []byte("{status_file}\n"), 0o644)
+	if _, err := Start(hc.Client{R: f}, run, fleet.Fleet{Repos: []fleet.Repo{local}}, "loc", brief); err != nil {
+		t.Fatal(err)
+	}
+	last := f.args[len(f.args)-1]
+	if last[0] != "send" || last[2] != filepath.Join(uh, ".striker", "status", "loc.json") {
+		t.Fatalf("brief %q", last)
+	}
+	// no status_dir for the machine: refused before a space is made
+	ran = 0
+	f = &fakeHC{state: "idle"}
+	remote := fleet.Fleet{Repos: []fleet.Repo{{Name: "beta", Machine: "remote1", Path: "/srv/beta", Space: "beta"}}}
+	if _, err := Start(hc.Client{R: f}, run, remote, "beta", brief); err == nil || ran != 0 || len(f.args) != 0 {
+		t.Fatalf("remote without status_dir: err=%v, spaces made %d, hc calls %d", err, ran, len(f.args))
+	}
+}
+
 func TestStartLeadAwayteamArgv(t *testing.T) {
 	f := &fakeHC{state: "idle"}
 	var got []string
@@ -220,12 +266,55 @@ func TestStartLeadNotReady(t *testing.T) {
 	}
 }
 
+// A lead whose program ended right after the start is none: no brief to it, and the error says so.
+func TestStartLeadThatEndedAtOnce(t *testing.T) {
+	f := &fakeHC{finished: true}
+	run := func(a ...string) ([]byte, error) { return []byte(`{"terminal":"m/t9"}`), nil }
+	addr, err := Start(hc.Client{R: f}, run, testFleet, "beta", "")
+	if err == nil || addr != "m/t9" || !strings.Contains(err.Error(), "endete gleich nach dem Start (exited)") {
+		t.Fatalf("addr=%q err=%v", addr, err)
+	}
+	for _, a := range f.args {
+		if a[0] == "send" {
+			t.Fatal("brief sent")
+		}
+	}
+}
+
 func TestStartLeadListLabelErrorStops(t *testing.T) {
 	f := &fakeHC{lsErr: errors.New("hc down")}
 	ran := false
 	_, err := Start(hc.Client{R: f}, func(a ...string) ([]byte, error) { ran = true; return nil, nil }, testFleet, "beta", "")
 	if err == nil || ran || !strings.Contains(err.Error(), "kann nicht prüfen, ob beta schon einen Lead hat") || !errors.Is(err, f.lsErr) {
 		t.Fatalf("err=%v ran=%v", err, ran)
+	}
+}
+
+// hc lists none of the terminals of a machine it has no line to. "No lead listed" is then no word that none
+// runs: no second lead is started in the same checkout.
+func TestStartLeadWaitsForACutMachine(t *testing.T) {
+	for _, state := range []string{"connecting", "unreachable", "needs_login"} {
+		f := &fakeHC{lsOut: `{"terminals":[{"address":"t1"}],"machines":[{"name":"remote1","state":"` + state + `"}]}`}
+		// the listed terminal is this computer's and carries the label: an existing lead is still refused as one
+		ran := false
+		_, err := Start(hc.Client{R: f}, func(a ...string) ([]byte, error) { ran = true; return nil, nil }, testFleet, "beta", "")
+		if err == nil || ran || !strings.Contains(err.Error(), "t1") {
+			t.Fatalf("%s, a lead listed: err=%v ran=%v", state, err, ran)
+		}
+		f = &fakeHC{lsOut: `{"terminals":[],"machines":[{"name":"remote1","state":"` + state + `"}]}`}
+		_, err = Start(hc.Client{R: f}, func(a ...string) ([]byte, error) { ran = true; return nil, nil }, testFleet, "beta", "")
+		var cut *hc.CutError
+		if !errors.As(err, &cut) || cut.Machine != "remote1" || ran || !strings.Contains(err.Error(), "kann nicht prüfen, ob beta schon einen Lead hat") {
+			t.Fatalf("%s: err=%v ran=%v", state, err, ran)
+		}
+	}
+	// another machine's line does not matter, and a connected one is the normal case
+	f := &fakeHC{state: "idle", lsOut: `{"terminals":[],"machines":[{"name":"remote1","state":"connected"},{"name":"kirk","state":"unreachable"}]}`}
+	run := func(a ...string) ([]byte, error) { return []byte(`{"terminal":"m/t9"}`), nil }
+	brief := filepath.Join(t.TempDir(), "lead.md")
+	os.WriteFile(brief, []byte("{repo}\n"), 0o644)
+	if addr, err := Start(hc.Client{R: f}, run, testFleet, "beta", brief); err != nil || addr != "m/t9" {
+		t.Fatalf("connected: addr=%q err=%v", addr, err)
 	}
 }
 

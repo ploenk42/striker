@@ -1,37 +1,51 @@
 ---
 title: SPEC
-description: The change's design as a document, its headings on a narrow elbow, and what is not committed yet marked per block.
+description: A context's documents (the vision, a capability, a change), their headings and cross links on a narrow elbow, and what is not committed yet marked per block.
 ---
 
-SPEC shows a document instead of tasks: a narrow orange elbow with the document's headings on the left, the
-document itself on the right. You open it with the **SPEC** pseudo-tab at the left of the tab bar.
+SPEC shows documents instead of tasks: a narrow orange elbow on the left with the context's files, the open file's
+headings and the cross links, the document itself on the right. You open it with the **SPEC** pseudo-tab at the left
+of the tab bar, with a **SPEC ▸** pill, or from a breadcrumb (see [Navigation](/docs/bridge/navigation)).
 
 ![SPEC of the change add-greeting: one block removed, two added, not committed yet](/shots/spec.png)
 
-## Which document
+## Contexts
+
+SPEC always shows one context:
+
+| Context | Files on the elbow | Cross links under them |
+| --- | --- | --- |
+| The vision (README or `docs/VISION.md`) | `VISION` | **LINKED SPECS**: the capabilities the vision links. **NOT IN VISION**: those it does not link, with a red dot |
+| A capability (`openspec/specs/<path>/spec.md`) | the capability | **CHANGED BY**: the changes whose spec deltas touch it, open ones with a **PLAN ▸** pill, archived ones dimmed with their date, newest first (one whose archive folder has no date comes last, without one) |
+| A change | `PROPOSAL`, `DESIGN`, one `DELTA · <capability>` per spec delta, each delta with a **SPEC ▸** pill to its capability | – (an archived change notes its date) |
+| Any other file (from a link) | that file | – |
+
+Which context SPEC starts with:
 
 | Where the space is | SPEC shows |
 | --- | --- |
-| A change's worktree | The change's `design.md` |
+| A change's worktree | The change, `DESIGN` open |
 | A legacy plan's worktree | The plan's spec file |
-| The main checkout | A list of all of the repo's specs on the elbow (see [below](#on-the-main-checkout)) |
-| A change picked in OVERVIEW | That change's design, read from the main checkout |
+| The main checkout | The vision |
+| After a click, a link or a board entry | The context you went to |
+
+A change's `plan.md` is not listed here: it lives in [PLAN](/docs/bridge/plan), beside the tasks. No document has two
+places.
 
 ## The arm
 
-The arm at the top reads `SPEC · <change>`. At its right end stand the file's path and whether the worktree
-changed it:
+The arm at the top carries the breadcrumbs, `REPO › CONTEXT › FILE`, and the pills: **PLAN ▸** for a change, and
+**COORD ▸** while the change's coordinator runs (it shows the coordinator in the bottom field). At its right end
+stand the file's path and whether the worktree changed it:
 
 - `NO CHANGES VS HEAD`: the file is as committed;
 - `WORKTREE DIRTY · +3 −1 VS HEAD`: the file has changes that are not committed yet, counted as added and removed
   lines of the diff hunks (not blocks: two added blocks and one removed one can read `+4 −2`).
 
-**Click on the arm:** shows the change's coordinator in the bottom field, while one runs, just as in PLAN.
+## Files and headings
 
-## The headings
-
-The elbow lists the document's `##` headings, one row each. A heading whose section holds changes shows a small
-`+a −r` pill.
+Each file is a bold row, `▸ <name>`. **Click on a file:** shows it; its row turns black (`▾ <name>`) and its `##`
+headings are listed under it, indented. A heading whose section holds changes shows a small `+a −r` pill.
 
 **Click on a heading:** marks it (the row turns black with orange text and a `▸`) and scrolls its section to the top
 of the reading area. The mark stays on the heading you clicked last: Herdr cannot tell the Bridge which section is
@@ -48,35 +62,26 @@ block:
 | Added (not committed yet) | A 4 px blue bar on its left; the text stays tan |
 | Removed (in HEAD, gone from the worktree) | Gray and struck through, as plain text: a code block keeps its lines, a list shows one line per item |
 
-So while an agent rewrites the design, you can see what it added and what it dropped before it commits. After the
-commit the marks are gone, and the arm says `NO CHANGES VS HEAD` again.
+A block is unchanged when every line of it is as in the last commit and those lines are still a block by
+themselves. So a block is marked not only when one of its lines was rewritten, but also when it lost its last or
+first line, when a blank line split it in two, or when the blank line between it and its neighbour went and the
+two became one. The old version stands struck right before the new one; a block that was deleted after it stays
+after it.
+
+**Click on a link in the text:** a link to another Markdown file of the repo moves the Bridge to that document's
+place (a capability spec, a change's design, its `plan.md` in PLAN, the vision); a web link (`http`, `https`) or a
+mail link opens in the system's browser or mail program. Nothing else is followed: a link to a file that is no
+Markdown, or one with another scheme (`file:`, a program's own), does nothing, so a click in a document never starts
+a program.
 
 SPEC asks `striker serve` for the document when it opens and then every 10 seconds while it stays open.
-
-## On the main checkout
-
-On the main checkout (no change of its own, nothing picked in OVERVIEW) the elbow becomes a list of files: every
-spec of the repo, with the shown one open.
-
-![SPEC on the main checkout of the demo repo beta: its one spec, open with its headings](/shots/spec-main.png)
-
-- The list holds the living specs (`openspec/specs/<capability>/spec.md`), the `design.md` of each active change,
-  and any legacy specs.
-- Each file is a bold row, `▸ <name>`. **Click on a file:** shows it; its row turns black (`▾ <name>`) and its
-  headings are listed under it, indented. They work as above.
-- The first file is shown until you pick another one.
-
-On the main checkout PLAN reads the repo's vision file in the same way (the arm then reads `VISION · <title>`),
-because the main checkout has no tasks of its own to show. OVERVIEW's vision row takes you there with its
-`<FILE> IN SPEC ▸` button.
 
 ## Messages
 
 | Message | Means |
 | --- | --- |
-| `READING SPEC …` | The document has not come from `striker serve` yet |
-| `NO SPEC FOR PLAN <change>` | The change has no design file |
+| `READING …` | The document has not come from `striker serve` yet |
+| `NO VISION FOUND (README OR CONTEXT FILE)` | The repo has no vision file |
 | `NO HEADINGS` | The document has no `##` headings |
-| `SPEC IS EMPTY` | The file is empty |
-| `NO SPECS IN THIS REPO` | On the main checkout: there is no spec to list |
-| `SPEC UNREADABLE: …` | `striker serve` could not read the file; the last good copy stays |
+| `FILE IS EMPTY` | The file is empty |
+| `UNREADABLE: …` | `striker serve` could not read the file (a change without a design, for instance); the last good copy stays |

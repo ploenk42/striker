@@ -63,5 +63,15 @@ func Load(path string) (Fleet, error) {
 	if err := json.Unmarshal(b, &f); err != nil {
 		return f, fmt.Errorf("%s: %w", path, err)
 	}
+	// A repo is known by its name everywhere: status files, labels, `striker start-coordinator <repo>`. Two
+	// entries of one name (say the same repo on two machines) would be told apart by nothing, and a request
+	// checked against one would be carried out for the other.
+	seen := map[string]bool{}
+	for _, r := range f.Repos {
+		if seen[r.Name] {
+			return Fleet{}, fmt.Errorf("%s: Repo-Name %q steht zweimal in repos; jeder Name darf nur einmal vorkommen", path, r.Name)
+		}
+		seen[r.Name] = true
+	}
 	return f, nil
 }

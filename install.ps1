@@ -1,4 +1,4 @@
-# Windows: junction each mod into Herdr's mods/, copy the LCARS layout, build Striker and start it at logon.
+# Windows: junction each mod into Herdr's mods/, copy the layouts, build Striker and start it at logon.
 $ErrorActionPreference = 'Stop'
 $repo = $PSScriptRoot
 $herdr = if ($env:HERDR_APP_HOME) { $env:HERDR_APP_HOME } else { Join-Path $env:USERPROFILE '.config\herdr-app' }
@@ -15,8 +15,11 @@ foreach ($mod in 'lcars', 'blueprint') {
     New-Item -ItemType Junction -Path $target -Target $source | Out-Null
     Write-Host "linked $target -> $source"
 }
-Copy-Item (Join-Path $repo 'layouts\lcars.json') (Join-Path $herdr 'layouts\lcars.json') -Force
-Write-Host 'copied layouts\lcars.json'
+# every layout of the repo: the LCARS one, and one per further theme (lcars/themes, written by lcars/theme-layout.mjs)
+foreach ($layout in Get-ChildItem (Join-Path $repo 'layouts') -Filter '*.json') {
+    Copy-Item $layout.FullName (Join-Path $herdr "layouts\$($layout.Name)") -Force
+    Write-Host "copied layouts\$($layout.Name)"
+}
 
 # a shell opened before Go was installed lacks it in PATH: try Go's default location
 $goDefault = Join-Path $env:ProgramFiles 'Go\bin'
@@ -42,15 +45,21 @@ if (-not (Test-Path $fleet)) {
     Write-Host "copied striker\fleet.example.json to $fleet; enter your repos there"
 }
 
-# striker on the user PATH, and STRIKER_HOME so the task and the CLI find fleet.json and briefs
+# striker on the user PATH, and STRIKER_HOME so the task and the CLI find fleet.json and briefs.
+# The PATH is read and written as it is stored: entries like %USERPROFILE%\go\bin or %PNPM_HOME% stay
+# references. [Environment]::GetEnvironmentVariable would hand them over expanded, and writing that back would
+# freeze today's values into the PATH.
 $bin = Split-Path $exe
-$userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+$envKey = Get-Item 'HKCU:\Environment'
+$userPath = [string]$envKey.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
 $entries = @($userPath -split ';' | Where-Object { $_ })
-if (-not ($entries -contains $bin)) {
+$expanded = @($entries | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_).TrimEnd('\') })
+if (-not ($expanded -contains $bin.TrimEnd('\'))) {
     $entries += $bin
-    [Environment]::SetEnvironmentVariable('Path', ($entries -join ';'), 'User')
+    Set-ItemProperty -Path 'HKCU:\Environment' -Name 'Path' -Value ($entries -join ';') -Type ExpandString
     Write-Host "added $bin to the user PATH (new shells pick it up)"
 }
+# setting a variable this way also tells running programs that the environment changed (the PATH above included)
 [Environment]::SetEnvironmentVariable('STRIKER_HOME', (Join-Path $repo 'striker'), 'User')
 Write-Host "set user environment variable STRIKER_HOME"
 

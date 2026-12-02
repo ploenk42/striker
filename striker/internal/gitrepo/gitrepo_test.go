@@ -1,6 +1,7 @@
 package gitrepo
 
 import (
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -67,7 +68,9 @@ func TestRemoteRunsThroughHC(t *testing.T) {
 	if _, err := (Remote{HC: h, Machine: "remote1"}).Git("/root/x", "status"); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"exec", "--on", "remote1", "--cwd", "/root/x", "git", "status"}
+	// every git call carries the settings that keep a repo's config from starting programs (safe)
+	want := []string{"exec", "--on", "remote1", "--cwd", "/root/x", "git", "--no-pager",
+		"-c", "core.fsmonitor=false", "-c", "log.showSignature=false", "-c", "core.quotePath=false", "status"}
 	if !reflect.DeepEqual(h.args, want) {
 		t.Fatalf("args = %v", h.args)
 	}
@@ -92,21 +95,41 @@ func TestForLocalAndRemote(t *testing.T) {
 	}
 }
 
-func TestHunksU0(t *testing.T) {
+// A branch whose name git would read as an option never reaches a command line: it is no branch for Striker.
+func TestRefsThatLookLikeOptions(t *testing.T) {
 	g := &fakeGit{out: map[string]string{
-		"diff -U0 HEAD -- p.md": "diff --git a/p.md b/p.md\n--- a/p.md\n+++ b/p.md\n@@ -3,2 +3,1 @@\n-a\n-b\n+c\n",
+		"symbolic-ref --short refs/remotes/origin/HEAD":                         "origin/--output=notes.md\n",
+		"for-each-ref --format=%(refname:short) refs/heads refs/remotes/origin": "main\n--output=x\n-n\norigin/-x\norigin/ok\n",
+		"worktree list --porcelain":                                             "worktree /r\nbranch refs/heads/main\n\nworktree /w\nbranch refs/heads/--upload-pack=x\n",
 	}}
-	hs, err := Repo{R: g, Dir: "/r"}.Hunks("p.md")
-	if err != nil {
-		t.Fatal(err)
+	r := Repo{R: g, Dir: "/r"}
+	if b := r.DefaultBranch(); b != "main" {
+		t.Fatalf("default = %q, want main", b)
 	}
-	if len(hs) != 1 {
-		t.Fatalf("hunks = %+v", hs)
+	if bs, _ := r.Branches(); !reflect.DeepEqual(bs, []string{"main", "origin/ok"}) {
+		t.Fatalf("branches = %v", bs)
 	}
-	h := hs[0]
-	if h.OldStart != 3 || h.OldLines != 2 || h.NewStart != 3 || h.NewLines != 1 ||
-		!reflect.DeepEqual(h.Removed, []string{"a", "b"}) || !reflect.DeepEqual(h.Added, []string{"c"}) {
-		t.Fatalf("hunk = %+v", h)
+	ws, _ := r.Worktrees()
+	if len(ws) != 2 || ws[0].Branch != "main" || ws[1].Branch != "" {
+		t.Fatalf("worktrees = %+v", ws)
+	}
+	for _, c := range g.calls {
+		for _, a := range strings.Fields(c)[1:] {
+			if strings.HasPrefix(a, "--output") || strings.HasPrefix(a, "--upload-pack") {
+				t.Fatalf("an option from a branch name reached git: %q", c)
+			}
+		}
+	}
+}
+
+func TestInHead(t *testing.T) {
+	g := &fakeGit{out: map[string]string{"ls-tree --name-only HEAD -- a.md": "a.md\n"}}
+	r := Repo{R: g, Dir: "/r"}
+	if in, err := r.InHead("a.md"); err != nil || !in {
+		t.Fatalf("a.md: %v %v", in, err)
+	}
+	if in, err := r.InHead("new.md"); err != nil || in { // the fake answers nothing: not in HEAD
+		t.Fatalf("new.md: %v %v", in, err)
 	}
 }
 
@@ -125,6 +148,40 @@ func TestDefaultBranchAndBranches(t *testing.T) {
 	}
 	if b := (Repo{R: &fakeGit{out: map[string]string{}}}).DefaultBranch(); b != "main" {
 		t.Fatalf("fallback = %q", b)
+	}
+}
+
+// strictGit answers only the calls it knows; any other call fails like git does.
+type strictGit map[string]string
+
+func (g strictGit) Git(dir string, args ...string) ([]byte, error) {
+	if out, ok := g[strings.Join(args, " ")]; ok {
+		return []byte(out), nil
+	}
+	return nil, errors.New("exit status 128")
+}
+
+func (g strictGit) Read(string) ([]byte, error) { return nil, nil }
+
+func TestDefaultBranchWithoutOrigin(t *testing.T) {
+	cases := []struct {
+		g    strictGit
+		want string
+	}{
+		{strictGit{"rev-parse --verify --quiet refs/heads/main": "a\n", "rev-parse --verify --quiet refs/heads/master": "b\n"}, "main"},
+		{strictGit{"rev-parse --verify --quiet refs/heads/master": "b\n"}, "master"},
+		{strictGit{"symbolic-ref --short HEAD": "trunk\n"}, "trunk"},
+		// asked in a linked worktree: the main worktree's branch (listed first), not this worktree's own
+		{strictGit{"symbolic-ref --short HEAD": "feature-x\n",
+			"worktree list --porcelain": "worktree /r\nHEAD aaa\nbranch refs/heads/trunk\n\nworktree /r-x\nHEAD bbb\nbranch refs/heads/feature-x\n"}, "trunk"},
+		// a detached main worktree names no branch: this worktree's own
+		{strictGit{"symbolic-ref --short HEAD": "feature-x\n", "worktree list --porcelain": "worktree /r\nHEAD aaa\ndetached\n"}, "feature-x"},
+		{strictGit{}, "main"},
+	}
+	for i, c := range cases {
+		if b := (Repo{R: c.g, Dir: "/r"}).DefaultBranch(); b != c.want {
+			t.Fatalf("case %d: default = %q, want %q", i, b, c.want)
+		}
 	}
 }
 

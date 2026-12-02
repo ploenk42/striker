@@ -20,14 +20,27 @@ when they load, and the layout file repeats them by hand.
   another for a session. A script writes a theme's layout file, and a check keeps the LCARS layout and the LCARS
   theme saying the same.
 - The mod's load check is read properly: `herdr-app check` reports on a stream that a direct call loses.
+- What the review found is fixed: 90 findings in three parts (the Go data path, fleet and relay with the setup
+  scripts and installers, the mod), listed in `plan.md` with what was done. The larger ones: git can no longer
+  start a program a repo names; a repo is read once for all its worktrees; a task's text is no longer cut off at a
+  code block; the relay carries a request out once also across a kill, repeats answers until they arrive, and
+  sends text only to the terminal that still is the agent; `striker serve` ends with its task on Windows; the
+  frame redraws when something changed and rests while the window is not shown.
 
 ## Capabilities
 
 - `lcars/themes` (new)
+- `striker/serve` (new): who is answered, reports that rest, one relay, the end of serve with its task
+- `striker/relay` (new): once only, answers that arrive, the agent and not its address, agent text marked
+- `striker/repo-reading` (new): git starts no program of the repo, changes against HEAD, a task's text
+- `striker/overview-endpoint` (changed): freshness, one read per repo
+- `bridge/space-mapping` (changed): a place is the worktree's top; a local space is no remote repo of its name
 
 ## Impact
 
-`striker/internal/hc`, `striker/internal/bridge`, `striker/cmd/striker`; `lcars/palette.js`, `lcars/themes/`,
-`lcars/main.js`, `lcars/striker.js`, `lcars/bridge.js`, `lcars/overview.js`, `lcars/tree.js`, `lcars/prompt.js`,
-`lcars/bridge.check.mjs`; `install.ps1`, `install.sh`; `docs/lcars-colors.md`, the docs site (reference: themes);
-whatever the review's findings touch. No change to `fleet.json`, the status files or the briefs' format.
+All of `striker/internal/` and `striker/cmd/striker` (new packages `md`; new files in `bridge`, `gitrepo`, `relay`);
+all of `lcars/`; `striker/setup/awayteam.sh`, `striker/launchd/`, `install.ps1`, `install.sh`;
+`docs/lcars-colors.md`, the docs site (themes, relay, security, CLI, status file, install, remote machine, fleet
+operations, plan), `BUGS.md`. `fleet.json`: a repo name may stand in it only once. The status files' format is
+unchanged; the ledger (`~/.striker/relay.json`) gains fields, old entries stay valid. The coordinator's brief for
+relayed coordinators gains one sentence.

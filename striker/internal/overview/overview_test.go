@@ -43,6 +43,25 @@ func TestRegisterOpenItems(t *testing.T) {
 	}
 }
 
+// A bar written `\|` is text of its cell, so the columns after it keep their place; a code block's lines are
+// no entries; a byte order mark hides no first heading.
+func TestRegisterCellsAndCode(t *testing.T) {
+	text := "\xef\xbb\xbf## Open items {#13}\n\n| ID | Item | Ruling |\n|---|---|---|\n" +
+		"| **OI-1** | **`a \\| b` is ambiguous** | — |\n" +
+		"| **OI-2** | **Settled** with `x \\| y` | Use x. |\n\n" +
+		"    ```\n| **OI-9** | **quoted row** | — |\n### OI-8 quoted heading\n    ```\n"
+	got := ParseRegister([]byte(text))
+	if !reflect.DeepEqual(ids(got), []string{"OI-1#13"}) || got[0].Title != "a | b is ambiguous" {
+		t.Fatalf("items = %+v", got)
+	}
+	if c := cells(`| a \| b | c\| |`); !reflect.DeepEqual(c, []string{"a | b", "c|"}) {
+		t.Errorf("cells = %q", c)
+	}
+	if c := ContextFrom([]byte("\xef\xbb\xbf# Title\n\nLead.\n"), "README.md"); c.Title != "Title" || c.Lead != "Lead." {
+		t.Errorf("context = %+v", c)
+	}
+}
+
 func TestRegisterGermanAndConflicts(t *testing.T) {
 	text := "## Offene Punkte\n\n### OP-1 Wohin mit den Logs\n\n### OP-2 Backup (erledigt)\n\n### OP-3 Port\n\nStatus: entschieden am 3.11.\n\n" +
 		"## Conflict register {#14}\n\n### CR-1 Python vs C++\n\n### CR-2 Resolved: clocks\n"
@@ -128,7 +147,7 @@ func TestContextVisionFirst(t *testing.T) {
 		return nil, errors.New("missing")
 	}
 	got := FindContext(read)
-	if want := (&Context{File: "docs/VISION.md", Title: "Beta vision", Lead: "A robot that learns by itself."}); !reflect.DeepEqual(got, want) {
+	if want := (&Context{File: "docs/VISION.md", Title: "Beta vision", Lead: "A robot that learns by itself.", Links: []Link{}}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("vision: %+v", got)
 	}
 	delete(files, "docs/VISION.md")
@@ -169,6 +188,34 @@ func contains(ss []string, s string) bool {
 		}
 	}
 	return false
+}
+
+func TestContextLinks(t *testing.T) {
+	readme := "# R\n\nIntro.\n\n- [Room](./openspec/specs/room/spec.md#purpose)\n- [Nav](openspec/specs/bridge/nav/spec.md)\n" +
+		"- [Room 2](openspec/specs/room/spec.md)\n- [x](https://e.com/openspec/specs/y/spec.md)\n- [d](docs/x.md)\n" +
+		"```\n[code](openspec/specs/code/spec.md)\n```\n"
+	c := ContextFrom([]byte(readme), "README.md")
+	want := []Link{{Title: "Room", Path: "room"}, {Title: "Nav", Path: "bridge/nav"}}
+	if !reflect.DeepEqual(c.Links, want) {
+		t.Errorf("links = %+v", c.Links)
+	}
+	c = ContextFrom([]byte("# V\n\nSee [Room](../openspec/specs/room/spec.md).\n"), "docs/VISION.md")
+	if !reflect.DeepEqual(c.Links, []Link{{Title: "Room", Path: "room"}}) {
+		t.Errorf("subfolder links = %+v", c.Links)
+	}
+	// the other ways Markdown writes an inline link: a title after the path, the path in angle brackets, a path
+	// from the repo's top (also out of a subfolder); two links on one line
+	forms := "# V\n\n[Room](../openspec/specs/room/spec.md \"The room\") and [Heat](<../openspec/specs/heating/spec.md> 'h')\n" +
+		"[Nav]( /openspec/specs/bridge/nav/spec.md )\n[Out](/docs/x.md \"t\")\n"
+	c = ContextFrom([]byte(forms), "docs/VISION.md")
+	want = []Link{{Title: "Room", Path: "room"}, {Title: "Heat", Path: "heating"}, {Title: "Nav", Path: "bridge/nav"}}
+	if !reflect.DeepEqual(c.Links, want) {
+		t.Errorf("link forms = %+v", c.Links)
+	}
+	o := Build(repoview.View{}, Parts{Has: true, Context: &Context{File: "README.md"}}, status.Repo{})
+	if b, _ := json.Marshal(o.Context); !strings.Contains(string(b), `"links":[]`) {
+		t.Errorf("context json %s", b)
+	}
 }
 
 func TestOverviewLegacyRepo(t *testing.T) {
@@ -263,11 +310,12 @@ func TestOverviewInventory(t *testing.T) {
 		{Topic: "striker-go-bundle", Branch: "striker-go", State: "in progress", InterruptedAt: "7.2",
 			Tasks: []repoview.TaskView{{State: "done"}, {State: "interrupted"}}},
 	}
+	plans[0].Capabilities = []string{"bridge", "room"}
 	for i := 0; i < 12; i++ { // oldest first: Build sorts newest first
 		plans = append(plans, repoview.PlanView{Topic: "old" + string(rune('a'+i)), State: "done", Archived: "2026-10-" + string(rune('a'+i))})
 	}
 	v := repoview.View{Trunk: trunk, Plans: plans, Warnings: []string{"closed issues unavailable: x"}}
-	p := Parts{Has: true, Store: openspec.Store{Capabilities: []openspec.Capability{{Path: "bridge", Requirements: 3}}},
+	p := Parts{Has: true, Capabilities: []openspec.Capability{{Path: "bridge", Requirements: 3}},
 		Context: &Context{File: "README.md"}, Register: []byte("## Open items\n\n### OI-1 x\n")}
 	live := status.Repo{Coordinators: []status.Coord{
 		{Change: "striker-go-bundle", Address: "t7", State: "idle", Status: json.RawMessage(`{"needs_you":[{"kind":"frage","text":"Windows ok?"}]}`)},
@@ -291,12 +339,16 @@ func TestOverviewInventory(t *testing.T) {
 		!reflect.DeepEqual(c.DependsOn, []string{"lcars-bridge"}) || c.Branch != "repo-overview" {
 		t.Errorf("repo-overview = %+v", c)
 	}
+	if !reflect.DeepEqual(ch[0].Capabilities, []string{"bridge", "room"}) || !reflect.DeepEqual(ch[1].Capabilities, []string{}) {
+		t.Errorf("change capabilities = %v / %v", ch[0].Capabilities, ch[1].Capabilities)
+	}
 	// The live coordinator's needs_you makes the change needs_you now.
 	if c := ch[1]; c.State != "needs_you" || c.InterruptedAt != "7.2" || c.Agent == nil || *c.Agent != "t7" || c.Done != 1 || c.Total != 2 {
 		t.Errorf("striker-go-bundle = %+v", c)
 	}
-	if len(o.Inventory.Archived) != 10 || o.Inventory.Archived[0] != (Archived{Name: "oldl", Date: "2026-10-l"}) ||
-		o.Inventory.Archived[9] != (Archived{Name: "oldc", Date: "2026-10-c"}) {
+	if len(o.Inventory.Archived) != 10 ||
+		!reflect.DeepEqual(o.Inventory.Archived[0], Archived{Name: "oldl", Date: "2026-10-l", Capabilities: []string{}}) ||
+		!reflect.DeepEqual(o.Inventory.Archived[9], Archived{Name: "oldc", Date: "2026-10-c", Capabilities: []string{}}) {
 		t.Errorf("archived = %+v", o.Inventory.Archived)
 	}
 	wantItems := []Item{

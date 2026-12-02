@@ -1,5 +1,5 @@
 #!/bin/sh
-# macOS: link each mod into Herdr's mods/, copy the LCARS layout, build Striker and start it at login.
+# macOS: link each mod into Herdr's mods/, copy the layouts, build Striker and start it at login.
 set -e
 HOME_DIR="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
 REPO="$(cd "$(dirname "$0")" && pwd)"
@@ -12,8 +12,11 @@ for mod in lcars blueprint; do
   ln -sfn "$REPO/$mod" "$target"
   echo "linked $target -> $REPO/$mod"
 done
-cp "$REPO/layouts/lcars.json" "$HOME_DIR/layouts/lcars.json"
-echo "copied layouts/lcars.json"
+# every layout of the repo: the LCARS one, and one per further theme (lcars/themes, written by lcars/theme-layout.mjs)
+for layout in "$REPO"/layouts/*.json; do
+  cp "$layout" "$HOME_DIR/layouts/"
+  echo "copied layouts/$(basename "$layout")"
+done
 
 # Striker: build the Go program and run `striker serve` as a LaunchAgent.
 if ! command -v go >/dev/null 2>&1; then

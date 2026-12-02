@@ -52,7 +52,16 @@ Cross links in the left column of SPEC (rows like today's file rows, the open fi
 
 Links inside a Markdown text (`TextView.on_link_click`): a relative link to `openspec/specs/<cap>/spec.md` →
 capability context; to a file in `openspec/changes/<c>/` → that change's context and file; another `.md` → SPEC with
-that file as a plain file context; anything else → the system opener.
+that file as a plain file context; a web or mail link (`http`, `https`, `mailto`) → the system opener. Nothing else
+is followed (changed in review, 2026-12-01: first "anything else → the system opener"): a repo file that is no
+Markdown has no place, and a `file:` link or a program's own scheme must not start a program from a click in a
+document an agent wrote. The opener is called without a shell, so an address is never read as a command.
+
+A change with a worktree of its own is shown in that worktree's space (review, 2026-12-01): `SPEC ▸` and `PLAN ▸`
+of a change, from OVERVIEW, from CHANGED BY, from the arm's pills or from a link, select that space, as OVERVIEW's
+`PLAN ▸` already did. There the files are the branch's and the cards are live; the main checkout holds the default
+branch's copy, where a delta added on the branch does not exist. A pick belongs to the space it was made in: going
+to another space by hand drops it and shows that space's default.
 
 ## OVERVIEW
 

@@ -7,11 +7,15 @@ import { treeLayout, columnXs, laneColor, laneState, labelWidth, fitLabel, progr
   LABEL_MAX, LABEL_MIN, LABEL_CHAR, LABEL_GAP, LABEL_TEXT, NOW_H, MAX_STEP, FUTURE_STEP } from "./tree.js";
 import { overviewRows, coordCard, changeColor, changeStatus, changeLive, planCard, READY_TEXT, interruptedText, nowTask, afterText,
   briefingLine, itemLabel, registerSummary, isMainCheckout, defaultMode, changeSpace, repoName, docHeadings, tocText, newestFirst,
-  doneSummary, defaultOpen, tocLine, barColors, firstMode, commitsLine, specList } from "./overview.js";
+  doneSummary, defaultOpen, tocLine, barColors, firstMode, commitsLine, taskSteps, stepProgress, fences } from "./overview.js";
 import { boardCoords, asker, headLine } from "./board.js";
+import { joinPath, dirname, normPath, placeFor, sameCtx, contextFiles, firstFile, changedBy, visionSpecs, crumbs,
+  switchMode, linkTarget, changeCaps, repoRelative, planFile, isArchiveDate, topOf } from "./nav.js";
 import { terminalState, parseAddress, cardBottom, ruleColor } from "./addr.js";
 import { repoPathFor, spaceTerminals, repoNotice, crewLabel, crewLines, crewEntry, shortTokens, strikerSelf } from "./space.js";
-import { ROLE, TEXT_MIN, TEXT_BODY, TOUCH } from "./palette.js";
+import { ROLE, STATUS, SPACE_COLORS, TEXT_MIN, TEXT_BODY, TOUCH, themeFor, setTheme, themeName, alpha } from "./palette.js";
+import { THEMES, DEFAULT_THEME, ROLES } from "./themes/index.js";
+import { themeLayout, layoutText, herdrColors } from "./themes/layout.js";
 import { withPromptTerminal, promptBlock } from "./prompt.js";
 import { crossing } from "./tree.js";
 import { stardate } from "./stardate.js";
@@ -366,12 +370,111 @@ assert.deepEqual(kinds(diffBlocks(undefined, "x", undefined)), ["same:x"]);
   assert.equal(withPromptTerminal(null, "t14"), null);
 }
 
+// --- themes (palette.js, themes/) ---
+{
+  const HEX = /^#[0-9a-f]{6}$/;
+  // every theme gives every role as #rrggbb (the Bridge adds an alpha byte), its space colours, and no role the
+  // frame does not know
+  for (const [name, t] of Object.entries(THEMES)) {
+    assert.deepEqual(Object.keys(t.role).sort(), [...ROLES].sort(), `theme ${name}: its roles`);
+    for (const [k, v] of Object.entries(t.role)) assert.match(v, HEX, `theme ${name}: role ${k}`);
+    assert.ok(Array.isArray(t.spaces) && t.spaces.length > 0 && t.spaces.every((c) => HEX.test(c)), `theme ${name}: spaces`);
+    for (const [k, v] of Object.entries(t.herdr ?? {})) assert.match(v, /^#[0-9a-f]{6}([0-9a-f]{2})?$/, `theme ${name}: herdr.${k}`);
+  }
+  assert.ok(Object.hasOwn(THEMES, DEFAULT_THEME));
+  assert.equal(themeName(), DEFAULT_THEME);
+
+  // which theme a window shows: the person's pick, else the one named like the layout, else the default
+  assert.equal(themeFor(null, "lcars"), "lcars");
+  assert.equal(themeFor(undefined, undefined), DEFAULT_THEME);
+  assert.equal(themeFor("nope", "lcars-copy"), DEFAULT_THEME);
+  assert.equal(themeFor("constructor", "toString"), DEFAULT_THEME); // no name out of Object.prototype
+  assert.equal(themeFor({ name: "lcars" }, 7), DEFAULT_THEME);
+
+  // switching: the live objects follow, and with them everything that asks for a colour while it draws
+  const lcarsRole = { ...ROLE };
+  THEMES.checktheme = { role: Object.fromEntries(ROLES.map((k, i) => [k, `#0000${10 + i}`])), spaces: ["#111111"] };
+  THEMES.half = { role: { alert: "#123456" }, spaces: [] };
+  try {
+    assert.equal(themeFor("checktheme", "lcars"), "checktheme"); // the pick wins over the layout's
+    assert.equal(themeFor(null, "checktheme"), "checktheme"); // a layout named like a theme shows it
+    assert.equal(setTheme("checktheme"), true);
+    assert.equal(setTheme("checktheme"), false); // already shown: nothing to do
+    assert.equal(themeName(), "checktheme");
+    const t = THEMES.checktheme.role;
+    assert.deepEqual({ ...ROLE }, t);
+    assert.deepEqual({ ...STATUS }, { working: t.working, blocked: t.alert, done: t.done, idle: t.idle });
+    assert.deepEqual([...SPACE_COLORS], ["#111111"]);
+    assert.equal(changeColor({ state: "needs_you" }), t.alert);
+    assert.equal(changeColor({ state: "planned" }), null); // an outline has no colour in any theme
+    assert.equal(laneColor({ index: 1, plan: "r" }, new Map([["r", "ready"]])), t.done);
+    assert.equal(laneColor({ index: 1, plan: "x" }, new Map()), t.neutral);
+    assert.equal(laneColor({ index: 0 }, new Map()), t.frame);
+    assert.equal(planCard({ state: "working" }).color, t.working);
+    assert.equal(ruleColor(null), t.section);
+    assert.equal(boardCoords({ coordinators: [{ change: "c", address: "t1", state: "blocked" }] }, new Map())[0].color, t.alert);
+    assert.deepEqual(barColors(1, 3), [t.working, t.active, t.track]);
+    assert.equal(promptBlock("t1").border.color, t.active);
+    assert.equal(promptBlock("t1").background, t.bg);
+    assert.equal(alpha(ROLE.ink, 0.2), `${t.ink}33`);
+    // the tree's strokes and marks carry the theme's colours, not ones kept from when the file was loaded
+    const tree = treeLayout({ cols: 2, now: 1, lanes: [{ index: 0 }], nodes: [], edges: [] }, { width: 400, height: 100 });
+    assert.ok(tree.strokes.every((s) => s.color === t.frame));
+    // a theme that leaves a role or its space colours out falls back to the default theme's
+    assert.equal(setTheme("half"), true);
+    assert.equal(ROLE.alert, "#123456");
+    assert.equal(ROLE.frame, lcarsRole.frame);
+    assert.deepEqual(Object.keys(ROLE).sort(), [...ROLES].sort());
+    assert.deepEqual([...SPACE_COLORS], THEMES[DEFAULT_THEME].spaces);
+    assert.equal(setTheme("no such theme"), true); // an unknown name: the default
+    assert.equal(themeName(), DEFAULT_THEME);
+  } finally {
+    delete THEMES.checktheme;
+    delete THEMES.half;
+    setTheme(DEFAULT_THEME);
+  }
+  assert.deepEqual({ ...ROLE }, lcarsRole);
+  assert.equal(alpha("#102030", 1), "#102030");
+  assert.equal(alpha("#102030", 0.6), "#10203099");
+  assert.equal(alpha("#102030", 0), "#10203000");
+
+  // The LCARS layout file is what the LCARS theme makes of it: change a colour in the theme and
+  // `node lcars/theme-layout.mjs lcars` writes it into the file (Herdr draws terminals and panes from the file).
+  const file = readFileSync(new URL("../layouts/lcars.json", import.meta.url), "utf8");
+  const base = JSON.parse(file);
+  assert.equal(layoutText(themeLayout(base, THEMES.lcars)), file);
+  // another theme changes every colour the layout names and nothing else: the same blocks, in the same order
+  const other = { role: Object.fromEntries(ROLES.map((k, i) => [k, `#00ff${10 + i}`])), spaces: ["#111111"],
+    herdr: { ansi1: "#aa0000" }, fonts: { ui: "Other Sans" } };
+  const made = themeLayout(base, other);
+  assert.equal(JSON.stringify(base), JSON.stringify(JSON.parse(file))); // the base is left alone
+  assert.equal(made.colors.accent, other.role.frame);
+  assert.equal(made.colors.blocked, other.role.alert);
+  assert.equal(made.colors.hover, `${other.role.frame}22`);
+  assert.equal(made.colors.ansi1, "#aa0000");
+  assert.equal(made.colors.ansi2, base.colors.ansi2); // what the theme does not name stays LCARS's
+  assert.equal(made.ui_font, "Other Sans");
+  assert.equal(made.font, base.font);
+  assert.equal(made.background, other.role.bg);
+  assert.deepEqual(Object.keys(made), Object.keys(base));
+  assert.deepEqual(Object.keys(made.colors), Object.keys(base.colors));
+  // with every colour blanked and the font put back, the two layouts are the same text
+  const blank = (n) => JSON.stringify(n, (k, v) => (typeof v === "string" && /^#[0-9a-f]{6,8}$/.test(v) ? "#" : v));
+  assert.equal(blank({ ...made, ui_font: base.ui_font }), blank(base));
+  const pane = made.children[1].children[1].children[1].children[0].content.pane;
+  assert.deepEqual([pane.background, pane.border.color, pane.focus.color], [other.role.bg, other.role.neutral, other.role.active]);
+  const prompt = made.children[1].children[1].children[1].children[1].children[1];
+  assert.deepEqual([prompt.id, prompt.background, prompt.border.color], ["striker-prompt", other.role.bg, other.role.active]);
+  // every colour the layout's `colors` names is one the theme gives: a role, or its own `herdr` entry
+  assert.deepEqual(Object.keys(base.colors).filter((k) => typeof herdrColors(THEMES.lcars)[k] !== "string"), []);
+}
+
 // --- the OVERVIEW (overview.js) ---
 {
   const ov = {
     briefing: { address: "t3", state: "idle", task: "Omega Aufgabe 5", phase: "betrieb", progress: { done: 4, total: 6 },
       note: "", updated: "2026-11-22T08:00:00Z", commits: [] },
-    context: { file: "README.md", title: "herdr-mods", lead: "My mods." },
+    context: { file: "README.md", title: "herdr-mods", lead: "My mods.", links: [] }, // a vision that links no spec
     inventory: {
       capabilities: [{ path: "openspec/specs/retro", requirements: 3 }],
       changes: [
@@ -386,12 +489,16 @@ assert.deepEqual(kinds(diffBlocks(undefined, "x", undefined)), ["same:x"]);
       { source: "register", id: "OI-1", title: "Ears", anchor: "OI-1" }],
     warnings: [],
   };
-  // rows: Vision, the active changes in order, Register, Done
+  // rows: Vision, the active changes in order, Register, Capabilities (when the repo has any), Done
   const rows = overviewRows(ov);
-  assert.deepEqual(rows.map((r) => r.kind), ["vision", "change", "change", "register", "done"]);
+  assert.deepEqual(rows.map((r) => r.kind), ["vision", "change", "change", "register", "capabilities", "done"]);
   assert.deepEqual(rows.filter((r) => r.kind === "change").map((r) => r.change.name), ["repo-overview", "rohdaten"]);
   assert.deepEqual(rows[3].items.map((i) => i.title), ["Decide A", "Ears"]);
-  assert.deepEqual(rows[4].archived.map((a) => a.name), ["lcars-bridge"]);
+  assert.deepEqual(rows[4], { kind: "capabilities", key: "capabilities", list: [{ path: "openspec/specs/retro", requirements: 3 }],
+    missing: ["openspec/specs/retro"] });
+  assert.deepEqual(rows[5].archived.map((a) => a.name), ["lcars-bridge"]);
+  const linkedOv = { context: { file: "README.md", links: [{ title: "Retro", path: "retro" }] }, inventory: { capabilities: [{ path: "retro" }, { path: "x" }] } };
+  assert.deepEqual(overviewRows(linkedOv).find((r) => r.kind === "capabilities").missing, ["x"]);
   // empty or missing answer parts: still the frame rows, no throw
   assert.deepEqual(overviewRows({}).map((r) => r.kind), ["vision", "register", "done"]);
   // legacy plans (no openspec/): open ones as change rows, merged ones under Done
@@ -614,7 +721,8 @@ assert.deepEqual(kinds(diffBlocks(undefined, "x", undefined)), ["same:x"]);
   const lc = (plan) => laneColor({ index: 1, plan }, states);
   assert.deepEqual(["a", "b", "c", "d", "e", "f", "g"].map(lc),
     [ROLE.working, ROLE.alert, ROLE.done, ROLE.neutral, ROLE.neutral, ROLE.working, ROLE.done]);
-  const graph = { cols: 3, now: 1, lanes: [{ index: 0, plan: "" }, { index: 1, plan: "a", blocked_by: [] }],
+  // a change's own lane carries its label (Striker sets it on the first lane of every plan)
+  const graph = { cols: 3, now: 1, lanes: [{ index: 0, plan: "" }, { index: 1, plan: "a", label: "a", blocked_by: [] }],
     nodes: [{ id: "t1", col: 1, lane: 1, kind: "task", plan: "a", state: "done", future: false },
       { id: "t2", col: 2, lane: 1, kind: "task", plan: "a", state: "interrupted", future: true }], edges: [] };
   const t = treeLayout(graph, { width: 300, height: 104, plans: [{ topic: "a", state: "in progress" }] });
@@ -653,23 +761,434 @@ assert.deepEqual(kinds(diffBlocks(undefined, "x", undefined)), ["same:x"]);
   assert.equal(strikerSelf(null), null);
 }
 
-// --- SPEC on a main checkout lists every spec ---
-{
-  const ov = { inventory: { capabilities: [{ path: "bridge/repo-overview", requirements: 3 }], changes: [{ name: "striker-relay" }],
-    legacy: [{ name: "old", title: "Old plan", spec: "docs/superpowers/specs/old-design.md" }, { name: "nospec", spec: "" }] } };
-  assert.deepEqual(specList(ov), [
-    { label: "bridge / repo-overview", file: "openspec/specs/bridge/repo-overview/spec.md" },
-    { label: "CHANGE · striker-relay", file: "openspec/changes/striker-relay/design.md" },
-    { label: "Old plan", file: "docs/superpowers/specs/old-design.md" },
-  ]);
-  assert.deepEqual(specList(null), []);
-}
-
 // --- the stardate is the local clock as one number ---
 {
   assert.equal(stardate(new Date(2026, 10, 24, 15, 30, 42).getTime()), "20261124.153042");
   assert.equal(stardate(new Date(2026, 0, 2, 3, 4, 5).getTime()), "20260102.030405");
   assert.equal(stardate(new Date(2026, 11, 31, 23, 59, 59).getTime()), "20261231.235959");
+}
+
+// --- the Bridge's navigation model (nav.js) ---
+{
+  // paths
+  assert.equal(joinPath("/srv/alpha/openspec/changes/x", "../y/design.md"), "/srv/alpha/openspec/changes/y/design.md");
+  assert.equal(joinPath("/srv/alpha", "./a/./b.md"), "/srv/alpha/a/b.md");
+  assert.equal(joinPath("C:\\r\\docs", "..\\a.md"), "C:\\r\\a.md");
+  assert.equal(joinPath("C:\\r\\docs", "/abs.md"), "/abs.md");
+  assert.equal(joinPath("openspec/changes/c", "../../specs/room/spec.md"), "openspec/specs/room/spec.md");
+  assert.equal(joinPath("", "docs/x.md"), "docs/x.md");
+  assert.equal(dirname("/srv/alpha/a/b.md"), "/srv/alpha/a");
+  assert.equal(dirname("C:\\r\\docs\\a.md"), "C:\\r\\docs");
+  assert.equal(dirname("README.md"), "");
+  assert.equal(normPath(".\\openspec\\specs\\room\\spec.md#purpose"), "openspec/specs/room/spec.md");
+
+  // placeFor
+  const ch = (name, archived) => (archived ? { kind: "change", name, archived } : { kind: "change", name });
+  assert.deepEqual(placeFor("openspec/changes/c/plan.md"), { mode: "plan", ctx: ch("c"), file: "openspec/changes/c/plan.md" });
+  assert.deepEqual(placeFor("openspec/changes/c/tasks.md"), { mode: "plan", ctx: ch("c"), file: null });
+  assert.deepEqual(placeFor("openspec/changes/c/design.md"), { mode: "spec", ctx: ch("c"), file: "openspec/changes/c/design.md" });
+  assert.deepEqual(placeFor("./openspec/changes/c/specs/room/spec.md"),
+    { mode: "spec", ctx: ch("c"), file: "openspec/changes/c/specs/room/spec.md" });
+  assert.deepEqual(placeFor("openspec\\specs\\bridge\\nav\\spec.md"), { mode: "spec", ctx: { kind: "capability", path: "bridge/nav" }, file: null });
+  assert.deepEqual(placeFor("README.md", "README.md"), { mode: "spec", ctx: { kind: "vision" }, file: null });
+  assert.deepEqual(placeFor("docs/VISION.md", "docs/VISION.md"), { mode: "spec", ctx: { kind: "vision" }, file: null });
+  assert.deepEqual(placeFor("docs/x.md", "README.md"), { mode: "spec", ctx: { kind: "file", file: "docs/x.md" }, file: "docs/x.md" });
+  assert.deepEqual(placeFor("openspec/changes/archive/2026-11-20-b/design.md"),
+    { mode: "spec", ctx: ch("b", "2026-11-20"), file: "openspec/changes/archive/2026-11-20-b/design.md" });
+  assert.deepEqual(placeFor("openspec/changes/archive/2026-11-20-b/plan.md"),
+    { mode: "plan", ctx: ch("b", "2026-11-20"), file: "openspec/changes/archive/2026-11-20-b/plan.md" });
+  assert.equal(placeFor(null), null);
+  assert.equal(placeFor(""), null);
+  assert.equal(placeFor("https://e.com/x.md"), null);
+  assert.ok(sameCtx(ch("c"), ch("c")) && !sameCtx(ch("c"), ch("c", "2026-11-20")) && sameCtx(null, null) && !sameCtx(null, ch("c")));
+
+  // an /overview answer
+  const ov = {
+    context: { file: "README.md", title: "R", links: [{ title: "Room", path: "room" }, { title: "Gone", path: "gone" }] },
+    inventory: {
+      capabilities: [{ path: "room" }, { path: "heating" }, { path: "bridge/nav" }],
+      changes: [{ name: "sat", capabilities: ["heating", "room"] }, { name: "host", capabilities: [] }],
+      archived: [{ name: "old", date: "2026-10-01", capabilities: ["room"] }, { name: "new", date: "2026-11-20", capabilities: ["room"] }],
+    },
+  };
+
+  // contextFiles, firstFile
+  assert.deepEqual(contextFiles({ kind: "vision" }, ov), [{ label: "VISION", file: "README.md" }]);
+  assert.deepEqual(contextFiles({ kind: "vision" }, {}), []);
+  assert.deepEqual(contextFiles({ kind: "capability", path: "bridge/nav" }, ov), [{ label: "BRIDGE/NAV", file: "openspec/specs/bridge/nav/spec.md" }]);
+  assert.deepEqual(contextFiles(ch("sat"), ov), [
+    { label: "PROPOSAL", file: "openspec/changes/sat/proposal.md" },
+    { label: "DESIGN", file: "openspec/changes/sat/design.md" },
+    { label: "DELTA · HEATING", file: "openspec/changes/sat/specs/heating/spec.md", cap: "heating" },
+    { label: "DELTA · ROOM", file: "openspec/changes/sat/specs/room/spec.md", cap: "room" },
+  ]);
+  // /repo's plan: no design, its own capabilities
+  assert.deepEqual(contextFiles(ch("sat"), ov, { spec: "", capabilities: ["x"] }).map((f) => f.label), ["PROPOSAL", "DELTA · X"]);
+  assert.deepEqual(contextFiles(ch("new", "2026-11-20"), ov).map((f) => f.file), [
+    "openspec/changes/archive/2026-11-20-new/proposal.md", "openspec/changes/archive/2026-11-20-new/design.md",
+    "openspec/changes/archive/2026-11-20-new/specs/room/spec.md"]);
+  assert.deepEqual(changeCaps(ch("old", "2026-10-01"), ov), ["room"]);
+  assert.deepEqual(contextFiles({ kind: "file", file: "docs/x.md" }, ov), [{ label: "X.MD", file: "docs/x.md" }]);
+  assert.deepEqual(contextFiles(null, ov), []);
+  assert.equal(firstFile(ch("sat"), ov), "openspec/changes/sat/design.md");
+  assert.equal(firstFile(ch("sat"), ov, { spec: "" }), "openspec/changes/sat/proposal.md");
+  assert.equal(firstFile({ kind: "vision" }, ov), "README.md");
+
+  // CHANGED BY, NOT IN VISION
+  assert.deepEqual(changedBy("room", ov), { open: ["sat"], archived: [{ name: "new", date: "2026-11-20" }, { name: "old", date: "2026-10-01" }] });
+  assert.deepEqual(changedBy("bridge/nav", ov), { open: [], archived: [] });
+  assert.deepEqual(visionSpecs(ov), { linked: [{ title: "Room", path: "room" }], missing: ["heating", "bridge/nav"] });
+  assert.deepEqual(visionSpecs({}), { linked: [], missing: [] });
+
+  // crumbs
+  const OV = { mode: "overview", ctx: null, file: null };
+  assert.deepEqual(crumbs(OV, "alpha"), [{ text: "ALPHA", to: OV }]);
+  assert.deepEqual(crumbs({ mode: "spec", ctx: ch("sat"), file: null }, "alpha", "Design"),
+    [{ text: "ALPHA", to: OV }, { text: "SAT", to: { mode: "spec", ctx: ch("sat"), file: null } }, { text: "DESIGN", to: null }]);
+  assert.deepEqual(crumbs({ mode: "plan", ctx: ch("sat"), file: null }, "alpha").map((c) => c.text), ["ALPHA", "SAT", "PLAN"]);
+  assert.deepEqual(crumbs({ mode: "plan", ctx: null, file: null }, "alpha"), [{ text: "ALPHA", to: OV }, { text: "PICK A CHANGE", to: null }]);
+  assert.deepEqual(crumbs({ mode: "spec", ctx: { kind: "capability", path: "room" }, file: null }, "alpha"),
+    [{ text: "ALPHA", to: OV }, { text: "ROOM", to: null }]);
+  assert.deepEqual(crumbs({ mode: "spec", ctx: ch("b", "2026-11-20"), file: null }, "o", "proposal")[1].text, "B · 2026-11-20");
+
+  // switchMode
+  assert.deepEqual(switchMode({ mode: "spec", ctx: ch("sat"), file: "x" }, "plan"), { mode: "plan", ctx: ch("sat"), file: null });
+  assert.deepEqual(switchMode({ mode: "plan", ctx: ch("sat"), file: null }, "spec"), { mode: "spec", ctx: ch("sat"), file: null });
+  assert.deepEqual(switchMode({ mode: "spec", ctx: { kind: "capability", path: "room" }, file: null }, "plan"), { mode: "plan", ctx: null, file: null });
+  assert.deepEqual(switchMode({ mode: "plan", ctx: null, file: null }, "spec"), { mode: "spec", ctx: { kind: "vision" }, file: null });
+  assert.deepEqual(switchMode({ mode: "spec", ctx: { kind: "vision" }, file: null }, "overview"), OV);
+  assert.deepEqual(switchMode(null, "spec"), { mode: "spec", ctx: { kind: "vision" }, file: null });
+
+  // linkTarget
+  assert.deepEqual(linkTarget("openspec/changes/sat/design.md", "../../specs/room/spec.md#purpose"),
+    { mode: "spec", ctx: { kind: "capability", path: "room" }, file: null });
+  assert.deepEqual(linkTarget("openspec/changes/sat/design.md", "plan.md"), { mode: "plan", ctx: ch("sat"), file: "openspec/changes/sat/plan.md" });
+  assert.deepEqual(linkTarget("README.md", "./openspec/specs/room/spec.md"), { mode: "spec", ctx: { kind: "capability", path: "room" }, file: null });
+  assert.deepEqual(linkTarget("docs/VISION.md", "../README.md", "README.md"), { mode: "spec", ctx: { kind: "vision" }, file: null });
+  assert.deepEqual(linkTarget("README.md", "https://example.com"), { outside: "https://example.com" });
+  assert.deepEqual(linkTarget("README.md", "mailto:x@y"), { outside: "mailto:x@y" });
+  assert.equal(linkTarget("README.md", "#purpose"), null);
+  assert.equal(linkTarget("README.md", ""), null);
+  // only a web page or a mail leaves for the system's opener: no file, no program's own scheme
+  assert.deepEqual(linkTarget("README.md", "HTTPS://example.com/?a=1&b=2"), { outside: "HTTPS://example.com/?a=1&b=2" });
+  for (const href of ["file:///C:/Windows/System32/calc.exe", "file://server/share/x.md", "vscode://file/x", "javascript:alert(1)", "ms-settings:"]) {
+    assert.equal(linkTarget("README.md", href), null, href);
+  }
+  // a repo file that is no Markdown is not a place (the Bridge reads only Markdown) and is not opened either
+  for (const href of ["lcars/bridge.js", "LICENSE", "./scripts/run.bat", "docs/", "../striker"]) {
+    assert.equal(linkTarget("README.md", href), null, href);
+  }
+  assert.deepEqual(linkTarget("README.md", "docs/Notes.MD"), { mode: "spec", ctx: { kind: "file", file: "docs/Notes.MD" }, file: "docs/Notes.MD" });
+
+  // repoRelative: a needs_you entry's `spec` as an agent wrote it, against its repo's folder
+  assert.equal(repoRelative("openspec/changes/c/design.md", "/srv/alpha"), "openspec/changes/c/design.md");
+  assert.equal(repoRelative("./docs/x.md", "/srv/alpha"), "docs/x.md");
+  assert.equal(repoRelative("/srv/alpha/openspec/changes/c/design.md", "/srv/alpha"), "openspec/changes/c/design.md");
+  assert.equal(repoRelative("/srv/alpha/openspec/changes/c/design.md", "/srv/alpha/"), "openspec/changes/c/design.md");
+  assert.equal(repoRelative("C:\\r\\Striker\\docs\\x.md", "c:/r/striker"), "docs/x.md");
+  assert.equal(repoRelative("/srv/alpha-other/docs/x.md", "/srv/alpha"), null); // a folder that only starts alike
+  assert.equal(repoRelative("/srv/Alpha/docs/x.md", "/srv/alpha"), null); // case counts off Windows
+  assert.equal(repoRelative("/etc/passwd.md", "/srv/alpha"), null);
+  assert.equal(repoRelative("/srv/alpha/docs/x.md", ""), null); // no repo folder known
+  assert.equal(repoRelative("../outside/x.md", "/srv/alpha"), null);
+  assert.equal(repoRelative("docs/../../x.md", "/srv/alpha"), null);
+  assert.equal(repoRelative("lcars/bridge.js", "/srv/alpha"), null);
+  assert.equal(repoRelative("https://e.com/x.md", "/srv/alpha"), null);
+  assert.equal(repoRelative("", "/srv/alpha"), null);
+  assert.equal(repoRelative(null, "/srv/alpha"), null);
+
+  // a legacy plan (docs/superpowers) has no change folder: its spec alone, its own plan file
+  const legacy = { legacy: true, spec: "docs/superpowers/specs/2026-01-01-x-design.md", plan: "docs/superpowers/plans/2026-01-01-x.md" };
+  assert.deepEqual(contextFiles(ch("x"), ov, legacy), [{ label: "SPEC", file: "docs/superpowers/specs/2026-01-01-x-design.md" }]);
+  assert.deepEqual(contextFiles(ch("x"), ov, { legacy: true, spec: "" }), []);
+  assert.equal(firstFile(ch("x"), ov, legacy), "docs/superpowers/specs/2026-01-01-x-design.md");
+  assert.equal(planFile(ch("x"), legacy), "docs/superpowers/plans/2026-01-01-x.md");
+  assert.equal(planFile(ch("x"), { legacy: true, plan: "" }), null);
+  assert.equal(planFile(ch("sat"), { spec: "openspec/changes/sat/design.md" }), "openspec/changes/sat/plan.md");
+  assert.equal(planFile(ch("new", "2026-11-20")), "openspec/changes/archive/2026-11-20-new/plan.md");
+  assert.equal(planFile({ kind: "capability", path: "room" }), null);
+
+  // CHANGED BY from /repo's plans: every archived change, not only the newest /overview lists
+  const plans = [
+    { topic: "sat", archived: "", capabilities: ["heating", "room"] },
+    { topic: "host", archived: "", capabilities: [] },
+    { topic: "ancient", archived: "2025-01-05", capabilities: ["room"] },
+    { topic: "new", archived: "2026-11-20", capabilities: ["room"] },
+    { topic: "undated", archived: "unknown", capabilities: ["room"] },
+    { topic: "oldplan", legacy: true, capabilities: ["room"] },
+  ];
+  // newest first; an archive folder without a date has none to sort by and comes last
+  assert.deepEqual(changedBy("room", ov, plans), { open: ["sat"],
+    archived: [{ name: "new", date: "2026-11-20" }, { name: "ancient", date: "2025-01-05" }, { name: "undated", date: "unknown" }] });
+  assert.deepEqual(changedBy("room", { inventory: { changes: [], archived: [{ name: "u", date: "unknown", capabilities: ["room"] },
+    { name: "d", date: "2026-01-02", capabilities: ["room"] }, { name: "n", capabilities: ["room"] }] } }).archived.map((a) => a.name), ["d", "u", "n"]);
+  assert.deepEqual(changedBy("heating", ov, plans), { open: ["sat"], archived: [] });
+  assert.deepEqual(changedBy("room", ov, null), changedBy("room", ov)); // /repo not answered yet: /overview's list
+  assert.ok(isArchiveDate("2026-11-20") && !isArchiveDate("unknown") && !isArchiveDate("") && !isArchiveDate(null));
+
+  // a vision from a striker serve older than the mod has no `links`: nothing is known to be missing
+  assert.deepEqual(visionSpecs({ context: { file: "README.md" }, inventory: ov.inventory }), { linked: [], missing: [] });
+  // no vision at all: every capability is missing from it
+  assert.deepEqual(visionSpecs({ context: null, inventory: ov.inventory }).missing, ["room", "heating", "bridge/nav"]);
+  assert.deepEqual(visionSpecs({ context: { file: "README.md", links: [] }, inventory: ov.inventory }).missing, ["room", "heating", "bridge/nav"]);
+}
+
+// --- a task's steps (overview.js taskSteps) ---
+{
+  const md = (body) => taskSteps(body).map((s) => [s.done, s.md]);
+  assert.deepEqual(md("- [x] one\n- [ ] two\n  more\n- [X] three"), [[true, "- [x] one"], [false, "- [ ] two\n  more"], [true, "- [X] three"]]);
+  assert.deepEqual(md("Files: a.js\n\n1. first\n   on two lines\n2. second\n\nafter"), [[null, "1. first\n   on two lines"], [null, "2. second"]]);
+  // what a code block at the margin holds is text, not steps; the list goes on after it
+  assert.deepEqual(md("1. real\n\n```\n1. Install\n2. Run\n- [ ] not a step\n```\n\n2. also real"), [[null, "1. real"], [null, "2. also real"]]);
+  assert.deepEqual(md("~~~~md\n1. quoted\n~~~\nstill inside\n~~~~\n1. after"), [[null, "1. after"]]);
+  // an indented code block belongs to its step
+  assert.deepEqual(md("1. step\n   ```\n   1. inside\n   ```"), [[null, "1. step\n   ```\n   1. inside\n   ```"]]);
+  assert.deepEqual(md(""), []);
+  assert.deepEqual(md(null), []);
+}
+
+// --- what the review of the mod found (change review-and-themes, task 8) ---
+
+// blocks.js: a deletion that cuts a block's end or start changes that block; its old version comes in before it
+{
+  const all = (d) => d.map((b) => `${b.kind}:${b.md}`);
+  let d = diffBlocks("a1\na2\na3\n\nnext\n", "a1\na2\n\nnext\n", [{ old_start: 3, old_lines: 1, new_start: 2, new_lines: 0 }]);
+  assert.deepEqual(all(d), ["removed:a1\na2\na3", "added:a1\na2", "same:next"]);
+  d = diffBlocks("a1\na2\na3\n\nnext\n", "a2\na3\n\nnext\n", [{ old_start: 1, old_lines: 1, new_start: 0, new_lines: 0 }]);
+  assert.deepEqual(all(d), ["removed:a1\na2\na3", "added:a2\na3", "same:next"]);
+  // the last item of a list, with a block before it
+  d = diffBlocks("intro\n\n- a\n- b\n- c\n\nend\n", "intro\n\n- a\n- b\n\nend\n", [{ old_start: 5, old_lines: 1, new_start: 4, new_lines: 0 }]);
+  assert.deepEqual(all(d), ["same:intro", "removed:- a\n- b\n- c", "added:- a\n- b", "same:end"]);
+  // a line dropped from the middle of a block (the change splits it) was marked before and still is
+  d = diffBlocks("a1\na2\na3\n", "a1\na3\n", [{ old_start: 2, old_lines: 1, new_start: 1, new_lines: 0 }]);
+  assert.deepEqual(all(d), ["removed:a1\na2\na3", "added:a1\na3"]);
+}
+
+// overview.js: code fences by mark and length, at any indentation; a task's progress from its ticks
+{
+  assert.deepEqual(docHeadings("````md\n```js\n## not\n```\n````\n## Real\n"), ["Real"]);
+  assert.deepEqual(docHeadings("```js\n## not\n``` text after the fence closes nothing\n## still not\n```\n## Real"), ["Real"]);
+  assert.deepEqual(docHeadings("- step\n    ```sh\n## inside an indented block\n    ```\n## Real"), ["Real"]);
+  const inBlock = fences();
+  assert.deepEqual(["a", "~~~", "```", "~~~", "b", "```x``` inline", "c"].map((l) => inBlock(l)), [false, true, true, true, false, false, false]);
+  const md = (body) => taskSteps(body).map((s) => [s.done, s.md]);
+  assert.deepEqual(md("- [ ] one\n\n```sh\n- [ ] quoted\n``` not the end\n- [x] still quoted\n```\n\n- [x] two"), [[false, "- [ ] one"], [true, "- [x] two"]]);
+  assert.deepEqual(stepProgress({ body: "- [x] a\n- [x] b\n- [ ] c", steps_done: 0, steps_total: 1 }), { done: 2, total: 3 });
+  assert.deepEqual(stepProgress({ body: "1. a\n2. b", steps_done: 0, steps_total: 1 }), { done: 0, total: 1 });
+  assert.deepEqual(stepProgress({ steps_done: 2, steps_total: 5 }), { done: 2, total: 5 });
+  assert.deepEqual(stepProgress(null), { done: 0, total: 0 });
+  // an archive folder without a date ("unknown") sorts last and gives no date
+  const arch = [{ name: "a", date: "unknown" }, { name: "b", date: "2026-11-20" }];
+  assert.deepEqual(newestFirst(arch).map((a) => a.name), ["b", "a"]);
+  assert.equal(doneSummary(arch), "2 DONE · 2026-11-20");
+  assert.equal(doneSummary([{ name: "a", date: "unknown" }]), "1 DONE");
+}
+
+// nav.js: a path that starts with a backslash is absolute; the worktree top a folder lies in
+{
+  assert.equal(repoRelative("\\docs\\x.md", "/srv/alpha"), null);
+  assert.equal(repoRelative("docs\\x.md", "/srv/alpha"), "docs/x.md");
+  assert.equal(topOf("/srv/alpha/docs", ["/srv/alpha", "/srv"]), "/srv/alpha");
+  assert.equal(topOf("/srv/alpha", ["/srv/alpha"]), "/srv/alpha");
+  assert.equal(topOf("/srv/alpha-other/x", ["/srv/alpha"]), "/srv/alpha-other/x"); // a folder that only starts alike
+  assert.equal(topOf("C:\\Users\\X\\Repo\\docs", ["c:/users/x/repo"]), "c:/users/x/repo"); // a drive: no case
+  assert.equal(topOf("/srv/Alpha/docs", ["/srv/alpha"]), "/srv/Alpha/docs"); // elsewhere case counts
+  assert.equal(topOf("/srv/alpha/sub/inner/x", ["/srv/alpha", "/srv/alpha/sub/inner"]), "/srv/alpha/sub/inner"); // the deepest
+  assert.equal(topOf("/x", []), "/x");
+  assert.equal(topOf("/x", null), "/x");
+}
+
+// space.js: an ended terminal is not Striker; a local space is not a remote repo of its name; rows without a pane
+{
+  const ended = { address: "t12", state: "exited", labels: { "striker.self": "1" } };
+  const runs = { address: "t16", labels: { "striker.self": "1" } };
+  assert.equal(strikerSelf([ended, runs]), "t16");
+  assert.equal(strikerSelf([ended]), null);
+  assert.equal(strikerSelf([{ address: "t3", labels: { "striker.self": "1" } }, runs], ["t16"]), "t16"); // the one that runs an agent
+  assert.equal(strikerSelf([{ address: "t3", labels: { "striker.self": "1" } }, runs], []), "t3");
+  const fleet = [{ name: "alpha", machine: "remote1", path: "/srv/alpha", space: "alpha", space_path: "/srv/alpha", coordinators: [] }];
+  assert.deepEqual(repoPathFor({ name: "alpha", machine: null, folder: "C:/src/alpha" }, fleet, [], []), { path: "C:/src/alpha", machine: null });
+  assert.deepEqual(repoPathFor({ name: "alpha", machine: "r1", folder: "/home/x" }, fleet, [], []), { path: "/srv/alpha", machine: "remote1" });
+  // and the other way round: a clone on another machine is not this computer's repo of that name
+  const here = { name: "beta", machine: null, path: "/Users/p/beta", space: "beta", space_path: "/Users/p/beta", coordinators: [] };
+  const clone = { name: "beta", machine: "r1", folder: "/home/x/beta" };
+  assert.deepEqual(repoPathFor(clone, [here], [], []), { path: "/home/x/beta", machine: "r1" });
+  // with an entry of another machine behind the local one, that is the one (hc's name for the machine may differ)
+  const there = { ...here, machine: "remote1", path: "/srv/beta", space_path: "/srv/beta" };
+  assert.deepEqual(repoPathFor(clone, [here, there], [], []), { path: "/srv/beta", machine: "remote1" });
+  assert.deepEqual(repoPathFor({ name: "beta", machine: null, folder: "/x" }, [there, here], [], []), { path: "/Users/p/beta", machine: null });
+  assert.deepEqual(crewLines({ status: "working", program: { name: "Claude Code" } }, null), ["CLAUDE CODE", "WORKING"]);
+  // without a space the label is the state alone, no " · " in front of it
+  assert.equal(crewLabel({ status: "idle" }, ""), "STANDING BY");
+  assert.equal(crewLabel({ status: "idle" }, null), "STANDING BY");
+  assert.equal(crewLabel({ status: "idle" }, "alpha"), "ALPHA · STANDING BY");
+}
+
+// tree.js: parallel tasks on a lane beside the change's own are not joined where no edge joins them; of two plans
+// with one name the unarchived one stands for it; a finished change's commits keep their colour
+{
+  const y = (lane) => TOP + lane * LANE;
+  const along = (t, lane) => t.strokes.flatMap((s) => s.segs).filter((s) => s.kind === "line" && s.pts[0][1] === y(lane) && s.pts[1][1] === y(lane));
+  const lanes = [{ index: 0 }, { index: 1, plan: "p", label: "P" }, { index: 2, plan: "p", label: "" }];
+  const nodes = [{ id: "t1", col: 1, lane: 1, kind: "task", state: "done" }, { id: "t2", col: 3, lane: 1, kind: "task", state: "done" },
+    { id: "t3", col: 1, lane: 2, kind: "task", state: "todo" }, { id: "t6", col: 3, lane: 2, kind: "task", state: "todo" }];
+  const t = treeLayout({ cols: 4, now: 3, lanes, nodes, edges: [] }, { width: 600, height: 200, plans: [{ topic: "p", state: "in progress" }] });
+  assert.equal(along(t, 1).length, 1);
+  assert.equal(along(t, 2).length, 0);
+
+  const plans = [{ topic: "x", state: "in progress", live: true, tasks: [{ state: "todo" }, { state: "todo" }] },
+    { topic: "x", state: "done", archived: "2026-10-01", tasks: [{ state: "done" }] }];
+  const lanes2 = [{ index: 0 }, { index: 1, plan: "x", label: "X" }, { index: 2, plan: "x", label: "X" }];
+  const nodes2 = [{ id: "c:1", col: 1, lane: 1, kind: "commit", state: "done", plan: "x" },
+    { id: "t:x:1", col: 6, lane: 2, kind: "task", state: "todo", future: true }, { id: "t:x:2", col: 7, lane: 2, kind: "task", state: "todo", future: true }];
+  for (const order of [plans, [...plans].reverse()]) {
+    const t2 = treeLayout({ cols: 8, now: 4, lanes: lanes2, nodes: nodes2, edges: [] }, { width: 900, height: 200, plans: order });
+    const now = t2.labels.find((l) => l.y === y(2) - LABEL_H / 2);
+    assert.equal(now?.text, "X 0/2");
+    assert.equal(now?.color, ROLE.working);
+    assert.equal(t2.marks.find((m) => m.y === y(1))?.fill, ROLE.done); // the archived change's commit on its own lane
+  }
+}
+
+// --- what the second review found (change review-and-themes, task 9) ---
+
+// tree.js: an archived change and a new one of the same name each keep their own lane's label and merge
+{
+  const y = (lane) => TOP + lane * LANE;
+  const plans = [{ topic: "x", state: "in progress", live: true, tasks: [{ state: "todo" }, { state: "todo" }] },
+    { topic: "x", state: "done", archived: "2026-10-01", tasks: [{ state: "done" }, { state: "done" }, { state: "done" }] },
+    { topic: "x", state: "done", archived: "2025-01-01", tasks: [{ state: "done" }] }];
+  const lanes = [{ index: 0 }, { index: 1, plan: "x", label: "X" }, { index: 2, plan: "x", label: "X" }];
+  const nodes = [{ id: "c:1", col: 2, lane: 1, kind: "commit", state: "done", plan: "x" },
+    { id: "m:old", col: 3, lane: 0, kind: "merge", plan: "x" },
+    { id: "t:x:1", col: 6, lane: 2, kind: "task", state: "todo", future: true },
+    { id: "m:new", col: 8, lane: 0, kind: "merge", plan: "x", future: true }];
+  for (const order of [plans, [...plans].reverse()]) {
+    const t = treeLayout({ cols: 9, now: 4, lanes, nodes, edges: [] }, { width: 1200, height: 200, plans: order, topic: "x" });
+    const label = (lane) => t.labels.find((l) => l.y === y(lane) - LABEL_H / 2);
+    // the past lane: the archived change's own count (the newest archive), gold, and not the plan worked on here
+    assert.equal(label(1)?.text, "X 3/3");
+    assert.equal(label(1)?.color, ROLE.done);
+    assert.equal(label(2)?.text, "X 0/2 · THIS PLAN");
+    assert.equal(label(2)?.color, ROLE.working);
+    const merge = (id) => t.marks.find((m) => m.x === t.xs[nodes.find((n) => n.id === id).col] && m.y === y(0));
+    assert.equal(merge("m:old")?.fill, ROLE.done); // the merge that happened: the archived change's
+    assert.equal(merge("m:new")?.ring, ROLE.working); // the merge to come: the new change's, not the past's gold
+  }
+  // one plan of a name: nothing changes for it, also on a lane that is all commits
+  const one = treeLayout({ cols: 9, now: 8, lanes: [{ index: 0 }, { index: 1, plan: "y", label: "Y" }],
+    nodes: [{ id: "c:9", col: 6, lane: 1, kind: "commit", state: "done", plan: "y" }], edges: [] },
+  { width: 1200, height: 200, plans: [{ topic: "y", state: "done", archived: "2026-01-01", tasks: [{ state: "done" }] }], topic: "y" });
+  assert.equal(one.labels.find((l) => l.y === y(1) - LABEL_H / 2)?.text, "Y 1/1 · THIS PLAN");
+  // two archived changes of a name and no open one: the newest archive stands for the name, its past lane too
+  const two = [{ topic: "x", state: "done", archived: "2026-10-01", tasks: [{ state: "done" }, { state: "done" }, { state: "done" }] },
+    { topic: "x", state: "done", archived: "2025-01-01", tasks: [{ state: "done" }] }];
+  for (const order of [two, [...two].reverse()]) {
+    const t = treeLayout({ cols: 5, now: 4, lanes: [{ index: 0 }, { index: 1, plan: "x", label: "X" }],
+      nodes: [{ id: "c:1", col: 2, lane: 1, kind: "commit", state: "done", plan: "x" }, { id: "m:x", col: 3, lane: 0, kind: "merge", plan: "x" }], edges: [] },
+    { width: 1200, height: 200, plans: order, topic: null });
+    assert.equal(t.labels.find((l) => l.y === y(1) - LABEL_H / 2)?.text, "X 3/3");
+  }
+}
+
+// overview.js: a code block that opens right after another closed is a block of its own, at its own indentation
+{
+  const md = (body) => taskSteps(body).map((s) => [s.done, s.md]);
+  assert.deepEqual(md("- [ ] one\n  ```\n  a\n  ```\n```\n- [ ] quoted\n```\n- [x] two"),
+    [[false, "- [ ] one\n  ```\n  a\n  ```"], [true, "- [x] two"]]);
+  // and the other way round: a block at the margin, then one under the step that follows it
+  assert.deepEqual(md("```\nx\n```\n- [ ] one\n  ```\n  a\n  ```\n  ~~~\n  b\n  ~~~"), [[false, "- [ ] one\n  ```\n  a\n  ```\n  ~~~\n  b\n  ~~~"]]);
+  const f = fences();
+  assert.deepEqual(["a", "```", "x", "```", "~~~", "y", "~~~", "b"].map((l) => [f(l), f.opens]),
+    [[false, false], [true, true], [true, false], [true, false], [true, true], [true, false], [true, false], [false, false]]);
+}
+
+// blocks.js: a block is changed when its limits changed, whatever kind of hunk did it
+{
+  const all = (d) => d.map((b) => `${b.kind}:${b.md}`);
+  // a hunk with new lines that cuts a block's end off: the new lines are another block's
+  let d = diffBlocks("p1\np2\n\nnext\n", "p1\n\nnew para\n\nnext\n", [{ old_start: 2, old_lines: 1, new_start: 2, new_lines: 2 }]);
+  assert.deepEqual(all(d), ["removed:p1\np2", "added:p1", "added:new para", "same:next"]);
+  // the same at a block's start
+  d = diffBlocks("prev\n\nb1\nb2\n", "prev\n\nNEW\n\nb2\n", [{ old_start: 3, old_lines: 1, new_start: 3, new_lines: 2 }]);
+  assert.deepEqual(all(d), ["same:prev", "removed:b1\nb2", "added:NEW", "added:b2"]);
+  // a blank line put into a paragraph makes two of it
+  d = diffBlocks("p0\np1\n", "p0\n\np1\n", [{ old_start: 1, old_lines: 0, new_start: 2, new_lines: 1 }]);
+  assert.deepEqual(all(d), ["removed:p0\np1", "added:p0", "added:p1"]);
+  // and the blank line between two paragraphs taken out makes one of them
+  d = diffBlocks("p0\n\np1\n\nend\n", "p0\np1\n\nend\n", [{ old_start: 2, old_lines: 1, new_start: 1, new_lines: 0 }]);
+  assert.deepEqual(all(d), ["removed:p0", "removed:p1", "added:p0\np1", "same:end"]);
+  // a deletion that cuts a block's end off and takes the next block with it: that block stays after it
+  d = diffBlocks("p0\np1\n\np2\n", "p0\n", [{ old_start: 2, old_lines: 3, new_start: 1, new_lines: 0 }]);
+  assert.deepEqual(all(d), ["removed:p0\np1", "added:p0", "removed:p2"]);
+  d = diffBlocks("p0\np1\n\np2\n\nend\n", "p0\n\nX\n\nend\n", [{ old_start: 2, old_lines: 3, new_start: 2, new_lines: 2 }]);
+  assert.deepEqual(all(d), ["removed:p0\np1", "added:p0", "removed:p2", "added:X", "same:end"]);
+  // hunks that do not fit the texts (an answer put together from two reads) mark more, never less
+  d = diffBlocks("one\n\ntwo\n", "one\n\nTWO\n\nthree\n", [{ old_start: 5, old_lines: 0, new_start: 5, new_lines: 1 }]);
+  assert.deepEqual(all(d), ["same:one", "removed:two", "added:TWO", "added:three"]);
+
+  // Random small documents against a line diff of their own: what reads as unchanged is exactly what was there
+  // before and still is, every other old block is struck once, and the working text's blocks all stand in order.
+  const hunksOf = (a, b) => { // the lines' longest common part, as git -U0 numbers what lies between
+    const n = a.length, m = b.length;
+    const L = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
+    for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = a[i] === b[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+    const out = [];
+    let i = 0, j = 0;
+    while (i < n || j < m) {
+      if (i < n && j < m && a[i] === b[j]) { i++; j++; continue; }
+      const i0 = i, j0 = j;
+      while (i < n && (j >= m || L[i + 1][j] >= L[i][j + 1]) && !(j < m && a[i] === b[j])) i++;
+      while (j < m && !(i < n && a[i] === b[j])) j++;
+      out.push({ old_start: i > i0 ? i0 + 1 : i0, old_lines: i - i0, new_start: j > j0 ? j0 + 1 : j0, new_lines: j - j0 });
+    }
+    return out;
+  };
+  const merges = (x, y, z) => { // is z made of x and y, each in its own order?
+    if (x.length + y.length !== z.length) return false;
+    let used = new Set([0]); // how many of x the first i of z can have taken
+    for (let i = 0; i < z.length; i++) {
+      const next = new Set();
+      for (const u of used) { if (x[u] === z[i]) next.add(u + 1); if (y[i - u] === z[i]) next.add(u); }
+      used = next;
+    }
+    return used.has(x.length);
+  };
+  let seed = 20261202;
+  const rnd = (k) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % k; };
+  const words = ["", "", "a", "b", "c d", "- x", "- y", "1. z", "# H", "## I", "```", "~~~"];
+  const doc = () => Array.from({ length: rnd(9) }, () => words[rnd(words.length)]);
+  let mixed = 0; // rounds with unchanged and struck blocks side by side: the case the rules are for
+  for (let round = 0; round < 800; round++) {
+    const a = doc();
+    const b = rnd(4) ? a.flatMap((l) => (rnd(5) === 0 ? [] : rnd(6) === 0 ? [l, words[rnd(words.length)]] : rnd(8) === 0 ? [words[rnd(words.length)]] : [l])) : doc();
+    const base = a.join("\n"), text = b.join("\n");
+    const hunks = hunksOf(a, b);
+    const got = diffBlocks(base, text, hunks);
+    const where = `base ${JSON.stringify(base)} text ${JSON.stringify(text)}`;
+    // the hunks are a diff of the two: the base with them applied is the text
+    const built = [];
+    let o = 1;
+    for (const h of hunks) {
+      for (const stop = h.old_lines ? h.old_start : h.old_start + 1; o < stop; o++) built.push(a[o - 1]);
+      const from = h.new_lines ? h.new_start - 1 : h.new_start;
+      built.push(...b.slice(from, from + h.new_lines));
+      o += h.old_lines;
+    }
+    for (; o <= a.length; o++) built.push(a[o - 1]);
+    assert.deepEqual(built, b, where);
+    if (hunks.length && got.some((x) => x.kind === "same") && got.some((x) => x.kind === "removed")) mixed++;
+    assert.deepEqual(got.filter((x) => x.kind !== "removed").map((x) => x.md), splitBlocks(text), where);
+    if (!hunks.length) { assert.ok(got.every((x) => x.kind === "same"), where); continue; }
+    // the base's blocks are the unchanged ones and the struck ones, each kind in its order, and no other
+    const struck = got.filter((x) => x.kind === "removed").map((x) => x.md);
+    const kept = got.filter((x) => x.kind === "same").map((x) => x.md);
+    assert.ok(merges(kept, struck, splitBlocks(base)), `kept ${JSON.stringify(kept)} struck ${JSON.stringify(struck)}: ${where}`);
+    // a block that reads as unchanged holds no line the diff added
+    const added = new Set(hunks.flatMap((h) => Array.from({ length: h.new_lines }, (_, q) => h.new_start + q)));
+    for (const x of got) if (x.kind === "same") for (let q = 0; q < x.md.split("\n").length; q++) assert.ok(!added.has(x.line + q), where);
+  }
+  assert.ok(mixed > 150, `only ${mixed} of 800 rounds had unchanged and struck blocks together`);
 }
 
 console.log("ok");

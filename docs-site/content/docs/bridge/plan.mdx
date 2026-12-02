@@ -16,7 +16,8 @@ In a linked worktree (a change's `x-branch`), the Bridge opens on PLAN. On the m
 ## The elbow and its rows
 
 PLAN draws the change's [`tasks.md`](/docs/concepts/openspec-workflow) as an orange LCARS elbow. The arm at the top
-carries the change's title; under it there is one row per task, separated by thin darker lines.
+carries the breadcrumbs `REPO › CHANGE › PLAN` and round pills (see [Navigation](/docs/bridge/navigation)); under it
+there is one row per task, separated by thin darker lines.
 
 A row shows:
 
@@ -29,8 +30,12 @@ A row shows:
 lists the task's steps from `plan.md` as plain text, `☑` for a done step and `☐` for an open one. The first open step
 is marked `◂ NOW`, whether or not an agent is working on it.
 
-**Click on the title in the arm:** shows the change's coordinator in the bottom field. The title is only clickable
-while a coordinator runs for the change.
+The pills in the arm:
+
+- **SPEC ▸** shows the change's documents in [SPEC](/docs/bridge/spec) (proposal, design, spec deltas).
+- **PLAN.MD ▸** shows the change's `plan.md` in place of the three columns, beside the task rows; **CARDS ▸** brings
+  the columns back. A plan acceptance from the board opens PLAN this way.
+- **COORD ▸** shows the change's coordinator in the bottom field, while one runs.
 
 ## The three columns
 
@@ -39,7 +44,7 @@ Each task has at most one card, and that card sits on the task's own row, in the
 
 | Task state | Column | Card | Click |
 | --- | --- | --- | --- |
-| working | WORKING | blue strip, the agent's tab and `STEP n/m`, a step bar | Shows the agent's terminal in the bottom field |
+| working | WORKING | blue strip, the agent's tab and `STEP n/m` with a step bar (from the ticked steps of its section in `plan.md`; no count when the section has no tick boxes) | Shows the agent's terminal in the bottom field |
 | needs you | NEEDS YOU | red, blinking strip, the agent's tab and `NEEDS YOU` | Shows the agent's terminal, so you can answer there |
 | interrupted | WORKING | gray strip, `INTERRUPTED · NOBODY ON IT` | – |
 | done | DONE | gold strip, `DONE` | – |
@@ -61,7 +66,13 @@ The bottom field then shows the agent you clicked, under a rule that names it: `
 
 A change that has no worktree yet can still be shown in PLAN, read from the main checkout: OVERVIEW's **PLAN ▸**
 button does that. It shows the same rows and cards, but nothing on it opens a terminal, because there is no
-coordinator or agent to show.
+coordinator or agent to show. The last breadcrumb then reads `PLAN · READ-ONLY`.
+
+## PLAN on the main checkout
+
+The main checkout has no change of its own. PLAN there reads `REPO › PICK A CHANGE` and lists the open changes, one
+row each with its ticks; a click shows that change's PLAN: in the space of its worktree when it has one, else
+read-only here.
 
 ## Messages instead of a plan
 
@@ -84,15 +95,18 @@ are the repo's parts:
 
 - **The arm** is taller and carries the repo's name, a briefing line (phase, next step, progress, the lead and how
   old its report is, else the last commit) and the last commits.
-- **VISION · \<title\>** (black oval): opens to the vision's first paragraph and a round `<FILE> IN SPEC ▸` button
-  that shows the file in [SPEC](/docs/bridge/spec).
+- **VISION · \<title\>** (black oval): opens to the vision's first paragraph and its file; its round **SPEC ▸**
+  button shows the vision in [SPEC](/docs/bridge/spec) with the specs it links.
 - **One row per active change:** its oval, its name, `done/total`, `AFTER <change>` while it waits for another
   change, `READY TO ARCHIVE` when every task is ticked and nobody is on it. Open, it lists the `proposal.md` and
-  `design.md` headings and the task lines with `☑`/`☐` and `◂ NOW`. Its round **PLAN ▸** button selects the
-  change's worktree space in PLAN, or shows PLAN read-only here when the change has no worktree.
+  `design.md` headings and the task lines with `☑`/`☐` and `◂ NOW`. Its round **SPEC ▸** button shows the change's
+  documents in SPEC; **PLAN ▸** selects the change's worktree space in PLAN, or shows PLAN read-only here when the
+  change has no worktree.
 - **REGISTER:** the open items of the lead (its `needs_you` and its register), red while there are any.
-- **DONE:** the archived changes, newest first.
-- **CAPABILITIES:** the repo's living specs, as one line under the rows.
+- **CAPABILITIES · n** (gray oval, outlined red while the vision does not link every capability): opens to one
+  line per living spec with its requirement count and `NOT IN VISION` where the vision lacks a link; a click on a
+  line shows that capability in SPEC.
+- **DONE:** the archived changes, newest first; a click on one shows its documents in SPEC.
 
 A change row's card is its coordinator: WORKING with its task and a tick bar, NEEDS YOU with the coordinator's
 question, gray INTERRUPTED with the last ticked task, or gold READY TO ARCHIVE. A click on a coordinator's card

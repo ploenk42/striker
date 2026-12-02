@@ -35,9 +35,11 @@ on that machine.
 ## 2. Put the repos on the server
 
 Clone each repo where it should live, for example `/srv/gamma`. Change worktrees are created next to it
-(`/srv/gamma-<change>`), so the parent folder must be writable for the agents. The setup script always opens
-`/opt` for that (`setfacl -m "u:$AGENT:rwx" /opt`); if your repos live elsewhere, change that line to their
-parent folder before you run it.
+(`/srv/gamma-<change>`), so the agents must be able to add entries to the parent folder. The setup script opens
+the parent of every repo you name for that and sets its sticky bit, so the agents can add their worktrees
+there but can neither rename nor remove what others own in it. Keep the repos out of folders where a new
+entry alone does harm (your home folder, for one: a new `.bash_profile` there is read at your next login); a
+folder of their own such as `/srv` is the right place.
 
 ## 3. Copy the setup files over
 
@@ -77,12 +79,16 @@ The agents' user is `awayteam`; the shared folders are `/var/lib/striker/status`
 `fleet.json`) and `/var/lib/striker/agents` (`agents_dir`).
 
 The script is idempotent: running it again changes nothing that is already in place, so rerun it after you add
-a repo (with all repos as arguments) or update `statusline.sh`. It needs `setfacl` (`apt install acl`). It:
+a repo (with all repos as arguments) or update `statusline.sh`. It needs `setfacl` (`apt install acl`). It runs
+as root over folders the agents can write, so it follows no link there and touches only the folders you name:
+a worktree you made yourself (the agents' own worktrees are theirs anyway) is named like a repo,
+`sudo bash ./awayteam.sh you /srv/gamma /srv/gamma-rb`. It:
 
 - creates the user `awayteam` with its own group and home, adds it to `docker` if that group exists, and
   removes it from `sudo` if it is in it;
-- gives `awayteam` read and write access to each repo and its worktrees through ACLs (default ACLs too, so new
-  files stay writable), without changing the owners, and lets it create new worktrees in the parent folder;
+- gives `awayteam` and you read and write access to each repo through ACLs (default ACLs too, so what one of
+  you creates the other can change: your `git pull` writes into folders an agent's commit made), without
+  changing the owners, and lets `awayteam` add worktrees to the parent folder (sticky bit set, see step 2);
 - marks all repos as safe for `awayteam`'s Git and copies your `user.name` and `user.email` to it, so the
   agents' commits carry your identity;
 - creates the shared status folder and status line folder (owner you, group `awayteam`, setgid, default ACLs

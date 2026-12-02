@@ -35,7 +35,7 @@ Format from `briefs/lead.md` (JSON, UTF-8; a leading BOM is accepted):
   "task": "Add a greeting to the README",
   "progress": { "done": 1, "total": 3 },
   "needs_you": [
-    { "kind": "abnahme", "text": "Approve the greeting wording?" }
+    { "kind": "abnahme", "text": "Approve the greeting design?", "spec": "openspec/changes/add-greeting/design.md" }
   ],
   "note": "Coordinator for add-greeting is running.",
   "requests": [
@@ -52,6 +52,7 @@ Format from `briefs/lead.md` (JSON, UTF-8; a leading BOM is accepted):
 | `task` | what the agent works on, one sentence, or `null` |
 | `progress` | `{ "done": n, "total": m }`, or `null` when there are no countable steps |
 | `needs_you` | what the human has to decide; an empty list when nothing waits |
+| `needs_you[].spec` | the document to decide on: a Markdown file, as a path relative to the repo (an absolute path inside the repo is taken too); required on `abnahme`, optional otherwise, never a URL. A click on the entry on the board selects the agent's space and shows its Bridge at that document (a design in SPEC, a `plan.md` in PLAN). With any other path the click goes to the agent's terminal, as without `spec` |
 | `note` | the latest state in one sentence |
 | `requests` | only for relayed leads (repos with a `user`); left out otherwise |
 
@@ -67,6 +68,7 @@ The coordinator uses the same format plus:
 | `change` | the OpenSpec change it coordinates |
 | `progress` | `{done, total}` counted from the change's `tasks.md` |
 | `needs_you[].task` | optional: the task id an entry is about (string `"2.3"` or number) |
+| `needs_you[].spec` | as for the lead, but relative to the coordinator's worktree |
 | `requests` | only for relayed coordinators; `dispatch` and `send` requests |
 
 ```json
@@ -123,11 +125,16 @@ chosen by the agent and a `do`:
 
 Rules:
 
-- `striker serve` reads status files changed within the last day, every 10 s, on machines with relayed repos.
+- `striker serve` looks at the status files every 10 s, on machines with relayed repos, and reads those that
+  changed since its last look. A request counts however old its file is. Only plain files below a megabyte are
+  read (no link, no pipe).
 - Each `id` is carried out once. The ledger key is `<machine>|<status file name>|<id>`; a new attempt needs a new
   `id`. Requests without `id` and repeats of an `id` within the file are ignored.
-- An `id` may not contain `|`, line breaks or tabs and is at most 100 characters.
-- A request the role may not make, with missing fields or an unknown `do`, is refused.
+- An `id` may not contain `|`, line breaks, tabs or other control characters and is at most 100 characters. It
+  may be written as a number (`7` counts as `"7"`), as may `task`.
+- A request the role may not make, with missing fields or an unknown `do`, is refused. So is one with a field
+  that holds something else than text (`"role": ["implementer"]`): `das Feld <name> ist kein Text`. Only a
+  request whose `id` cannot be read gets no answer, because there is nothing to answer it by.
 - Striker answers in the requester's terminal: `[Striker] Anfrage <id>: …` ("request `<id>`: …") when done,
   `[Striker] Anfrage <id> abgelehnt: <reason>` ("request `<id>` refused: `<reason>`") when refused.
 - Done requests may stay in the file or be removed; open ones must be kept when the agent rewrites the file.

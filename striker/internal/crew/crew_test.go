@@ -34,8 +34,25 @@ func hcWith(ls string, gets map[string]string, find string) hc.Client {
 	for a, g := range gets {
 		f["get "+a+" --json"] = g
 	}
-	f["exec --on remote1 find /var/lib/striker/agents -name *.json -mmin -1440 -exec cat {} +"] = find
+	// plain files of the folder itself, small, of the last day: nothing an agent could put there to be followed
+	f["exec --on remote1 find /var/lib/striker/agents -maxdepth 1 -type f -name *.json -size -64k -mmin -1440 -exec cat {} +"] = find
 	return hc.Client{R: f}
+}
+
+// When hc cannot list the terminals, the crew says so instead of looking empty; the names are kept.
+func TestBuildSaysWhenHCFails(t *testing.T) {
+	store := filepath.Join(t.TempDir(), "crew.json")
+	if c := Build(hcWith(ls4, gets4, find4), testFleet, store, t.TempDir(), now); len(c.Agents) != 4 || c.Error != "" {
+		t.Fatalf("crew %+v", c)
+	}
+	before, _ := os.ReadFile(store)
+	c := Build(hc.Client{R: fake{}}, testFleet, store, t.TempDir(), now)
+	if len(c.Agents) != 0 || c.Agents == nil || !strings.Contains(c.Error, "unexpected hc ls --json") {
+		t.Fatalf("crew %+v", c)
+	}
+	if after, _ := os.ReadFile(store); string(after) != string(before) {
+		t.Fatalf("the names were changed by a failed listing:\n%s\n%s", before, after)
+	}
 }
 
 const ls4 = `{"terminals":[

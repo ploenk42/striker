@@ -30,9 +30,10 @@ export const FUTURE = 0.45; // future parts' opacity
 
 // legacy plan states (merged, active) and OpenSpec change states; needs_you is a coordinator asking the person,
 // so only it is alert; "in progress" is blue only while someone is on it (laneState), "ready" (every task ticked,
-// not archived) is gold, an interrupted change (started, nobody on it) neutral
-const LANE_COLOR = { merged: ROLE.done, done: ROLE.done, ready: ROLE.done, active: ROLE.working, "in progress": ROLE.working,
-  needs_you: ROLE.alert, interrupted: ROLE.neutral, blocked: ROLE.neutral, planned: ROLE.neutral };
+// not archived) is gold, an interrupted change (started, nobody on it) neutral. The roles by name: the colour is
+// the shown theme's when it is asked for.
+const LANE_ROLE = { merged: "done", done: "done", ready: "done", active: "working", "in progress": "working",
+  needs_you: "alert", interrupted: "neutral", blocked: "neutral", planned: "neutral" };
 const up = (s) => String(s ?? "").toUpperCase();
 
 // A plan's lane state. A legacy plan (docs/superpowers: active, merged, blocked, planned) keeps its own; an
@@ -68,7 +69,7 @@ export function progressText(plan) {
 
 export function laneColor(lane, states) {
   if (!lane || lane.index === 0) return ROLE.frame;
-  return LANE_COLOR[states.get(lane.plan)] ?? ROLE.neutral;
+  return ROLE[LANE_ROLE[states.get(lane.plan)] ?? "neutral"];
 }
 
 export function treeLayout(graph, { width, height, plans = [], topic = null }) {
@@ -77,13 +78,24 @@ export function treeLayout(graph, { width, height, plans = [], topic = null }) {
   const lanes = Array.isArray(graph?.lanes) ? graph.lanes : [];
   const nodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
   const edges = Array.isArray(graph?.edges) ? graph.edges : [];
-  const states = new Map((plans ?? []).map((p) => [p.topic, laneState(p)]));
-  const byPlan = new Map((plans ?? []).map((p) => [p.topic, p]));
+  // A name can be used again: an archived change and a new one called the same. The one that is not archived
+  // stands for the name (its state colours the lane, its tasks are the progress); with none open, the newest
+  // archive, in whatever order the plans come.
+  const byPlan = new Map();
+  for (const p of plans ?? []) {
+    const old = byPlan.get(p?.topic);
+    if (p?.topic && (!old || (old.archived && (!p.archived || String(p.archived) > String(old.archived))))) byPlan.set(p.topic, p);
+  }
+  const states = new Map([...byPlan].map(([t, p]) => [t, laneState(p)]));
+  // and the archived change of a name an open plan stands for (the newest of them): the lane of its commits is its
+  // own, not the new change's. A name with no open change is the newest archive's (byPlan), past lanes and all.
+  const older = new Map();
+  for (const p of plans ?? []) {
+    const stands = byPlan.get(p?.topic);
+    if (!p?.topic || !p.archived || stands === p || stands?.archived) continue;
+    if (!older.has(p.topic) || String(p.archived) > String(older.get(p.topic).archived)) older.set(p.topic, p);
+  }
   const laneOf = new Map(lanes.map((l) => [l.index, l]));
-
-  const Y = (lane) => TOP + lane * LANE;
-  const visible = (lane) => Y(lane) + LABEL_H / 2 <= height;
-  const colorOf = (lane) => laneColor(laneOf.get(lane) ?? { index: lane, plan: null }, states);
 
   const perLane = new Map();
   for (const n of nodes) {
@@ -91,6 +103,13 @@ export function treeLayout(graph, { width, height, plans = [], topic = null }) {
     if (!perLane.has(n.lane)) perLane.set(n.lane, []);
     perLane.get(n.lane).push(n);
   }
+
+  const Y = (lane) => TOP + lane * LANE;
+  const visible = (lane) => Y(lane) + LABEL_H / 2 <= height;
+  // a lane that holds only the commits of a finished change is that change's past, whatever a new change of the
+  // same name is doing
+  const past = (lane) => { const l = perLane.get(lane); return !!l?.length && l.every((n) => n.kind === "commit" && (n.state === "done" || n.state === "merged")); };
+  const colorOf = (lane) => (past(lane) ? ROLE.done : laneColor(laneOf.get(lane) ?? { index: lane, plan: null }, states));
 
   const labelW = labelWidth(["MAIN"]);
   const x0 = labelW + LABEL_GAP; // where the trunk starts
@@ -130,9 +149,11 @@ export function treeLayout(graph, { width, height, plans = [], topic = null }) {
     else for (const seg of crossing(a, b, X, Y)) add(color, 2, future, seg);
   }
 
-  // a lane runs on between its consecutive nodes even where no edge joins them (done tasks without dependencies)
+  // A change's own lane runs on between its consecutive nodes even where no edge joins them (done tasks without
+  // dependencies). Not so the lanes beside it that hold parallel tasks (they have no label): two tasks there that
+  // no edge joins have nothing to do with each other, and a line would draw a dependency that does not exist.
   for (const [lane, list] of perLane) {
-    if (!visible(lane)) continue;
+    if (!visible(lane) || !laneOf.get(lane)?.label) continue;
     list.sort((a, b) => a.col - b.col);
     for (let i = 1; i < list.length; i++) {
       const a = list[i - 1], b = list[i];
@@ -155,7 +176,8 @@ export function treeLayout(graph, { width, height, plans = [], topic = null }) {
       else if (st === "interrupted") marks.push({ x, y, r: 4.5, ring: ROLE.neutral, alpha: 1 });
       else marks.push({ x, y, r: 4, ring: ROLE.neutral, dash: true, alpha: n.future ? FUTURE + 0.15 : 1 });
     } else if (n.kind === "merge") {
-      const color = colorOf(laneOfPlan(lanes, n.plan));
+      // of two lanes with one name, a merge to come is the new change's and a merge that happened the old one's
+      const color = colorOf(laneOfPlan(lanes, n.plan, (lane) => past(lane) === !n.future));
       marks.push(n.future ? { x, y, r: 3.5, ring: color, dash: true, alpha: FUTURE + 0.15 } : { x, y, r: 3.5, fill: color, alpha: 1 });
     } else if (n.lane !== 0) {
       marks.push({ x, y, r: 2.5, fill: colorOf(n.lane), alpha: n.future ? FUTURE : 1 });
@@ -174,11 +196,14 @@ export function treeLayout(graph, { width, height, plans = [], topic = null }) {
     const right = Math.min(first, forkX.get(l.index) ?? Infinity) - LABEL_GAP;
     const chars = Math.floor(right / LABEL_CHAR);
     if (chars < MIN_CHARS) continue;
+    // whose lane it is: the plan that stands for the name, unless the lane is the past of an archived change of
+    // that name. That one has its own count, and it is not the plan the space is working on.
+    const plan = (past(l.index) && older.get(l.plan)) || byPlan.get(l.plan);
     const extra = [];
-    if (topic && l.plan === topic) extra.push("THIS PLAN");
+    if (topic && l.plan === topic && plan === byPlan.get(l.plan)) extra.push("THIS PLAN");
     const deps = (l.blocked_by ?? []).filter(Boolean);
     if (deps.length) extra.push(`AFTER ${deps.map(up).join(", ")}`);
-    const text = fitLabel(up(l.plan), extra.join(" · "), chars, progressText(byPlan.get(l.plan)));
+    const text = fitLabel(up(l.plan), extra.join(" · "), chars, progressText(plan));
     const w = Math.min(right, text.length * LABEL_CHAR);
     labels.push({ x: right - w, y: Y(l.index) - LABEL_H / 2, w, text, color: colorOf(l.index), align: "right",
       alpha: list.every((n) => n.future) ? 0.75 : 1 });
@@ -244,6 +269,8 @@ export function columnXs(cols, nodes, width, now = cols - 1) {
   return xs;
 }
 
-function laneOfPlan(lanes, plan) {
-  return lanes.find((l) => l.index !== 0 && l.plan === plan)?.index ?? 0;
+// The lane of a plan: its first one, and of several with that name the first that `want` takes (when given).
+function laneOfPlan(lanes, plan, want = null) {
+  const own = lanes.filter((l) => l.index !== 0 && l.plan === plan);
+  return ((want && own.find((l) => want(l.index))) || own[0])?.index ?? 0;
 }

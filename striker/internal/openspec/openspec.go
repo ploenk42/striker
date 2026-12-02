@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/ploenk42/striker/striker/internal/gitrepo"
+	"github.com/ploenk42/striker/striker/internal/md"
 )
 
 // Task is one top-level checkbox line of tasks.md.
@@ -35,7 +37,10 @@ type Change struct {
 	Proposal  string
 	TasksPath string
 	PlanPath  string
-	Warnings  []string
+	// Capabilities are the capability paths of the change's spec deltas
+	// (specs/<path>/spec.md inside the change folder), sorted, never nil.
+	Capabilities []string
+	Warnings     []string
 }
 
 // Capability is one openspec/specs/<path>/spec.md.
@@ -61,17 +66,18 @@ var (
 	archiveRe  = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2})-(.+)$`)
 )
 
-func lines(text []byte) []string {
-	return strings.Split(strings.ReplaceAll(string(text), "\r\n", "\n"), "\n")
-}
-
-// ParseTasks reads the top-level "- [ ] <id> <title> (#issue; after <id>, <id>)" lines.
-// Malformed parts are ignored with a warning; the line still counts as a task.
+// ParseTasks reads the top-level "- [ ] <id> <title> (#issue; after <id>, <id>)" lines
+// (not those quoted in a fenced code block). Malformed parts are ignored with a warning;
+// the line still counts as a task.
 func ParseTasks(text []byte) ([]Task, []string) {
 	var ts []Task
 	var warns []string
 	lineOf := []int{}
-	for i, l := range lines(text) {
+	var fence md.Fence
+	for i, l := range md.Lines(text) {
+		if fence.Line(l) {
+			continue
+		}
 		m := taskRe.FindStringSubmatch(l)
 		if m == nil {
 			continue
@@ -138,8 +144,17 @@ func ParseTasks(text []byte) ([]Task, []string) {
 // issue, or an unknown id, leaves text unchanged and returns false.
 func SetIssue(text []byte, id string, issue int) ([]byte, bool) {
 	ls := strings.Split(string(text), "\n")
+	var fence md.Fence
 	for i, raw := range ls {
 		l := strings.TrimSuffix(raw, "\r")
+		// the line as ParseTasks sees it: without a byte order mark, which stays in the file
+		bom := ""
+		if i == 0 && strings.HasPrefix(l, md.BOM) {
+			bom, l = md.BOM, strings.TrimPrefix(l, md.BOM)
+		}
+		if fence.Line(l) {
+			continue
+		}
 		m := taskRe.FindStringSubmatch(l)
 		if m == nil {
 			continue
@@ -160,15 +175,33 @@ func SetIssue(text []byte, id string, issue int) ([]byte, bool) {
 		} else {
 			body += " (" + num + ")"
 		}
-		ls[i] = body + raw[len(l):]
+		ls[i] = bom + body + raw[len(bom)+len(l):]
 		return []byte(strings.Join(ls, "\n")), true
 	}
 	return text, false
 }
 
 // ParseMeta reads x-depends_on and x-branch from a .openspec.yaml; other keys are ignored.
+// x-depends_on is a list in brackets ("[a, b]"), one name, or one "- name" per line under
+// the key. A "#" at the start of a line or after a space begins a comment.
 func ParseMeta(text []byte) (dependsOn []string, branch string) {
-	for _, l := range lines(text) {
+	name := func(s string) string { return strings.Trim(strings.TrimSpace(s), `"'`) }
+	items := false // the lines under an "x-depends_on:" without a value are its items
+	for _, raw := range md.Lines(text) {
+		l := uncomment(raw)
+		t := strings.TrimSpace(l)
+		if t == "" {
+			continue
+		}
+		if items {
+			if t == "-" || strings.HasPrefix(t, "- ") {
+				if d := name(t[1:]); d != "" {
+					dependsOn = append(dependsOn, d)
+				}
+				continue
+			}
+			items = false
+		}
 		k, v, ok := strings.Cut(l, ":")
 		if !ok {
 			continue
@@ -176,35 +209,57 @@ func ParseMeta(text []byte) (dependsOn []string, branch string) {
 		v = strings.TrimSpace(v)
 		switch strings.TrimSpace(k) {
 		case "x-depends_on":
+			if v == "" {
+				items = true
+				continue
+			}
 			for _, d := range strings.Split(strings.Trim(v, "[]"), ",") {
-				if d = strings.Trim(strings.TrimSpace(d), `"'`); d != "" {
+				if d = name(d); d != "" {
 					dependsOn = append(dependsOn, d)
 				}
 			}
 		case "x-branch":
-			branch = strings.Trim(v, `"'`)
+			branch = name(v)
 		}
 	}
 	return dependsOn, branch
 }
 
+// uncomment cuts a YAML comment off a line: from a "#" at its start or after a
+// space, outside quotes.
+func uncomment(l string) string {
+	quote := byte(0)
+	for i := 0; i < len(l); i++ {
+		switch c := l[i]; {
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '"' || c == '\'':
+			quote = c
+		case c == '#' && (i == 0 || l[i-1] == ' ' || l[i-1] == '\t'):
+			return l[:i]
+		}
+	}
+	return l
+}
+
 // headings returns the "## " headings of text, outside code fences.
 func headings(text []byte) []string {
 	var out []string
-	fence := false
-	for _, l := range lines(text) {
-		if strings.HasPrefix(l, "```") || strings.HasPrefix(l, "~~~") {
-			fence = !fence
-			continue
-		}
-		if !fence && strings.HasPrefix(l, "## ") {
+	var fence md.Fence
+	for _, l := range md.Lines(text) {
+		if !fence.Line(l) && strings.HasPrefix(l, "## ") {
 			out = append(out, strings.TrimSpace(l[3:]))
 		}
 	}
 	return out
 }
 
-// planBodies maps task id to the text under its "### Task <id>:" heading in plan.md.
+// planBodies maps task id to the text under its "### Task <id>:" heading in plan.md, up
+// to the next heading of level one to three. A line inside a fenced code block is no
+// heading, whatever it starts with: a "# comment" in a shell snippet or a "## Heading"
+// in a quoted file belongs to the task's text.
 func planBodies(text []byte) map[string]string {
 	out := map[string]string{}
 	id := ""
@@ -215,7 +270,14 @@ func planBodies(text []byte) map[string]string {
 		}
 		id, buf = "", nil
 	}
-	for _, l := range lines(text) {
+	var fence md.Fence
+	for _, l := range md.Lines(text) {
+		if fence.Line(l) {
+			if id != "" {
+				buf = append(buf, l)
+			}
+			continue
+		}
 		if m := taskHeadRe.FindStringSubmatch(l); m != nil {
 			flush()
 			id = m[1]
@@ -235,33 +297,34 @@ func planBodies(text []byte) map[string]string {
 
 func countRequirements(text []byte) int {
 	n := 0
-	for _, l := range lines(text) {
-		if strings.HasPrefix(l, "### Requirement:") {
+	var fence md.Fence
+	for _, l := range md.Lines(text) {
+		if !fence.Line(l) && strings.HasPrefix(l, "### Requirement:") {
 			n++
 		}
 	}
 	return n
 }
 
-// list returns every file under openspec/ (repo-relative, slash separated). Working tree
-// (ref "") uses git ls-files with untracked files; a ref uses a recursive git ls-tree.
-// Both go through the Runner, so Local and Remote behave the same.
-func list(r gitrepo.Repo, ref string) ([]string, error) {
+// list returns every file under dir (openspec, or a folder in it; repo-relative, slash
+// separated). Working tree (ref "") uses git ls-files with untracked files; a ref uses a
+// recursive git ls-tree. Both go through the Runner, so Local and Remote behave the same.
+func list(r gitrepo.Repo, ref, dir string) ([]string, error) {
 	var out []byte
 	var err error
 	if ref == "" {
-		out, err = r.R.Git(r.Dir, "ls-files", "--cached", "--others", "--exclude-standard", "--", "openspec")
+		out, err = r.R.Git(r.Dir, "ls-files", "--cached", "--others", "--exclude-standard", "--", dir)
 	} else {
-		out, err = r.R.Git(r.Dir, "ls-tree", "-r", "--name-only", ref, "openspec/")
+		out, err = r.R.Git(r.Dir, "ls-tree", "-r", "--name-only", ref, dir+"/")
 	}
 	if err != nil {
 		return nil, err
 	}
 	seen := map[string]bool{}
 	var fs []string
-	for _, l := range lines(out) {
+	for _, l := range md.Lines(out) {
 		l = strings.TrimSpace(l)
-		if strings.HasPrefix(l, "openspec/") && !seen[l] {
+		if strings.HasPrefix(l, dir+"/") && !seen[l] {
 			seen[l] = true
 			fs = append(fs, l)
 		}
@@ -270,26 +333,14 @@ func list(r gitrepo.Repo, ref string) ([]string, error) {
 	return fs, nil
 }
 
-// Read reads the store at ref ("" = working tree). The bool reports whether openspec/ exists.
-func Read(r gitrepo.Repo, ref string) (Store, bool, error) {
-	var s Store
-	files, err := list(r, ref)
-	if err != nil {
-		return s, false, err
-	}
-	if len(files) == 0 {
-		return s, false, nil
-	}
-	have := map[string]bool{}
-	for _, f := range files {
-		have[f] = true
-	}
-	// a ref is read in one batch (ShowAll); a failed batch falls back to one git show per file
-	var batch map[string][]byte
-	if ref != "" {
-		batch, _ = r.ShowAll(ref, files)
-	}
-	read := func(p string) []byte {
+// changeFiles are the files of a change folder that are read; of every other file (the
+// spec deltas) only the path counts.
+var changeFiles = []string{".openspec.yaml", "proposal.md", "design.md", "tasks.md", "plan.md"}
+
+// reader reads files at ref ("" = working tree): those in batch from it, every other with
+// its own call. A file that cannot be read is nil and named in warns.
+func reader(r gitrepo.Repo, ref string, batch map[string][]byte, warns *[]string) func(string) []byte {
+	return func(p string) []byte {
 		if b, ok := batch[p]; ok {
 			return b
 		}
@@ -301,11 +352,46 @@ func Read(r gitrepo.Repo, ref string) (Store, bool, error) {
 			b, err = r.Show(ref, p)
 		}
 		if err != nil {
-			s.Warnings = append(s.Warnings, fmt.Sprintf("%s: unreadable: %v", p, err))
+			*warns = append(*warns, fmt.Sprintf("%s: unreadable: %v", p, err))
 			return nil
 		}
 		return b
 	}
+}
+
+// Read reads the store at ref ("" = working tree). The bool reports whether openspec/ exists.
+func Read(r gitrepo.Repo, ref string) (Store, bool, error) {
+	var s Store
+	files, err := list(r, ref, "openspec")
+	if err != nil {
+		return s, false, err
+	}
+	if len(files) == 0 {
+		return s, false, nil
+	}
+	have := map[string]bool{}
+	for _, f := range files {
+		have[f] = true
+	}
+	// A ref is read in one batch (ShowAll); a failed batch falls back to one git show per
+	// file. Only what is parsed is read: the capability specs and each change's own files,
+	// not the spec deltas of the changes or whatever else lies in openspec/.
+	var batch map[string][]byte
+	if ref != "" {
+		var want []string
+		for _, f := range files {
+			rest := strings.TrimPrefix(f, "openspec/")
+			parts := strings.Split(rest, "/")
+			isSpec := strings.HasPrefix(rest, "specs/") && path.Base(rest) == "spec.md"
+			inChange := len(parts) == 3 && parts[0] == "changes" && parts[1] != "archive" ||
+				len(parts) == 4 && parts[0] == "changes" && parts[1] == "archive"
+			if isSpec || inChange && slices.Contains(changeFiles, path.Base(rest)) {
+				want = append(want, f)
+			}
+		}
+		batch, _ = r.ShowAll(ref, want)
+	}
+	read := reader(r, ref, batch, &s.Warnings)
 
 	changeDirs := map[string]bool{}
 	for _, f := range files {
@@ -335,47 +421,7 @@ func Read(r gitrepo.Repo, ref string) (Store, bool, error) {
 	}
 	sort.Strings(dirs)
 	for _, d := range dirs {
-		c := Change{Name: path.Base(d)}
-		if path.Base(path.Dir(d)) == "archive" {
-			if m := archiveRe.FindStringSubmatch(c.Name); m != nil {
-				c.Archived, c.Name = m[1], m[2]
-			} else {
-				c.Archived = "unknown"
-			}
-		}
-		if p := d + "/.openspec.yaml"; have[p] {
-			c.DependsOn, c.Branch = ParseMeta(read(p))
-		}
-		if c.Branch == "" {
-			c.Branch = c.Name
-		}
-		for _, f := range []struct {
-			name string
-			dst  *string
-		}{{"proposal.md", &c.Proposal}, {"design.md", &c.Design}, {"tasks.md", &c.TasksPath}, {"plan.md", &c.PlanPath}} {
-			if p := d + "/" + f.name; have[p] {
-				*f.dst = p
-			}
-		}
-		for _, p := range []string{c.Proposal, c.Design} {
-			if p != "" {
-				c.Toc = append(c.Toc, headings(read(p))...)
-			}
-		}
-		if c.TasksPath != "" {
-			var warns []string
-			c.Tasks, warns = ParseTasks(read(c.TasksPath))
-			for _, w := range warns {
-				c.Warnings = append(c.Warnings, c.TasksPath+": "+w)
-			}
-		}
-		if c.PlanPath != "" && len(c.Tasks) > 0 {
-			bodies := planBodies(read(c.PlanPath))
-			for i := range c.Tasks {
-				c.Tasks[i].Body = bodies[c.Tasks[i].ID]
-			}
-		}
-		s.Changes = append(s.Changes, c)
+		s.Changes = append(s.Changes, change(d, files, have, read, true))
 	}
 	// active changes first (by name), archived after (by date)
 	sort.SliceStable(s.Changes, func(i, j int) bool {
@@ -388,9 +434,104 @@ func Read(r gitrepo.Repo, ref string) (Store, bool, error) {
 	return s, true, nil
 }
 
+// change reads the change in folder d. files is a listing that holds the folder's files,
+// have the same as a set. toc: also the headings of proposal.md and design.md.
+func change(d string, files []string, have map[string]bool, read func(string) []byte, toc bool) Change {
+	c := Change{Name: path.Base(d)}
+	if path.Base(path.Dir(d)) == "archive" {
+		if m := archiveRe.FindStringSubmatch(c.Name); m != nil {
+			c.Archived, c.Name = m[1], m[2]
+		} else {
+			c.Archived = "unknown"
+		}
+	}
+	if p := d + "/.openspec.yaml"; have[p] {
+		c.DependsOn, c.Branch = ParseMeta(read(p))
+	}
+	if c.Branch == "" {
+		c.Branch = c.Name
+	}
+	for _, f := range []struct {
+		name string
+		dst  *string
+	}{{"proposal.md", &c.Proposal}, {"design.md", &c.Design}, {"tasks.md", &c.TasksPath}, {"plan.md", &c.PlanPath}} {
+		if p := d + "/" + f.name; have[p] {
+			*f.dst = p
+		}
+	}
+	c.Capabilities = []string{}
+	for _, f := range files {
+		if rest, ok := strings.CutPrefix(f, d+"/specs/"); ok && strings.HasSuffix(rest, "/spec.md") {
+			c.Capabilities = append(c.Capabilities, strings.TrimSuffix(rest, "/spec.md"))
+		}
+	}
+	sort.Strings(c.Capabilities)
+	if toc {
+		for _, p := range []string{c.Proposal, c.Design} {
+			if p != "" {
+				c.Toc = append(c.Toc, headings(read(p))...)
+			}
+		}
+	}
+	if c.TasksPath != "" {
+		var warns []string
+		c.Tasks, warns = ParseTasks(read(c.TasksPath))
+		for _, w := range warns {
+			c.Warnings = append(c.Warnings, c.TasksPath+": "+w)
+		}
+	}
+	if c.PlanPath != "" && len(c.Tasks) > 0 {
+		bodies := planBodies(read(c.PlanPath))
+		for i := range c.Tasks {
+			c.Tasks[i].Body = bodies[c.Tasks[i].ID]
+		}
+	}
+	return c
+}
+
+// ReadChange reads the active change name at ref ("" = working tree): its metadata, its
+// tasks with their plan sections and the capabilities of its spec deltas, without the
+// headings of proposal and design (Toc stays empty). That is what Merge takes from a
+// branch's copy and what a dispatch needs of a worktree. Only the change's folder is
+// listed and only .openspec.yaml, tasks.md and plan.md are read, so the cost does not
+// grow with the store. The bool reports whether the folder exists at ref.
+func ReadChange(r gitrepo.Repo, ref, name string) (Change, bool, error) {
+	if name == "" || name == "." || name == ".." || name == "archive" || strings.ContainsAny(name, `/\`) {
+		return Change{}, false, nil
+	}
+	d := "openspec/changes/" + name
+	files, err := list(r, ref, d)
+	if err != nil {
+		return Change{}, false, err
+	}
+	if len(files) == 0 {
+		return Change{}, false, nil
+	}
+	have := map[string]bool{}
+	for _, f := range files {
+		have[f] = true
+	}
+	var batch map[string][]byte
+	if ref != "" {
+		var want []string
+		for _, f := range []string{".openspec.yaml", "tasks.md", "plan.md"} {
+			if have[d+"/"+f] {
+				want = append(want, d+"/"+f)
+			}
+		}
+		batch, _ = r.ShowAll(ref, want) // a failed batch falls back to one git show per file
+	}
+	var unreadable []string
+	c := change(d, files, have, reader(r, ref, batch, &unreadable), false)
+	c.Warnings = append(unreadable, c.Warnings...)
+	return c, true, nil
+}
+
 // Merge returns main with, for each active change, the tasks.md/plan.md content of the
-// same change in the store of the branch named by the change's Branch. Archived changes
-// and branch-only changes are left alone. Inputs are not modified.
+// same change in the store of the branch named by the change's Branch, and the
+// capabilities of both copies (a delta may exist on only one of them: added on the
+// branch, or on the default branch after the branch was cut). Archived changes and
+// branch-only changes are left alone. Inputs are not modified.
 func Merge(main Store, branches map[string]Store) Store {
 	out := main
 	out.Changes = make([]Change, len(main.Changes))
@@ -410,9 +551,26 @@ func Merge(main Store, branches map[string]Store) Store {
 			out.Changes[i].Tasks = append([]Task(nil), bc.Tasks...)
 			out.Changes[i].TasksPath = bc.TasksPath
 			out.Changes[i].PlanPath = bc.PlanPath
+			out.Changes[i].Capabilities = union(c.Capabilities, bc.Capabilities)
 			out.Changes[i].Warnings = append([]string(nil), bc.Warnings...)
 			break
 		}
 	}
+	return out
+}
+
+// union is every string of a and b once, sorted; never nil.
+func union(a, b []string) []string {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, list := range [][]string{a, b} {
+		for _, s := range list {
+			if !seen[s] {
+				seen[s] = true
+				out = append(out, s)
+			}
+		}
+	}
+	sort.Strings(out)
 	return out
 }

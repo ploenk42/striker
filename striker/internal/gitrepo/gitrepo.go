@@ -18,11 +18,23 @@ type Runner interface {
 	Read(path string) ([]byte, error)
 }
 
+// safe goes in front of every git call. Striker runs git as the person, also
+// inside repos whose .git an agent can write, and git starts the programs a
+// repo's config names: a pager when it believes it writes to a terminal, an
+// fsmonitor hook whenever the index is read, gpg for `git log` under
+// log.showSignature. All three are switched off for the call (the command
+// line wins over the repo's config). core.quotePath=false makes listings give
+// file names with letters beyond ASCII as they are. Striker does not run
+// `git diff` at all: it would start a repo's filters and diff drivers (see
+// Diff).
+var safe = []string{"--no-pager", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false", "-c", "core.quotePath=false"}
+
 // Local runs git on this machine.
 type Local struct{}
 
 func (Local) Git(dir string, args ...string) ([]byte, error) {
-	return hc.Exec{Bin: "git"}.Run(append([]string{"-C", dir}, args...)...)
+	a := append(append([]string{}, safe...), "-C", dir)
+	return hc.Exec{Bin: "git"}.Run(append(a, args...)...)
 }
 
 func (Local) Read(path string) ([]byte, error) { return os.ReadFile(path) }
@@ -34,12 +46,22 @@ type Remote struct {
 }
 
 func (r Remote) Git(dir string, args ...string) ([]byte, error) {
-	a := append([]string{"exec", "--on", r.Machine, "--cwd", dir, "git"}, args...)
-	return r.HC.Run(a...)
+	return r.HC.Run(append(remoteArgv(r.Machine, dir), args...)...)
+}
+
+func remoteArgv(machine, dir string) []string {
+	return append([]string{"exec", "--on", machine, "--cwd", dir, "git"}, safe...)
 }
 
 func (r Remote) Read(path string) ([]byte, error) {
 	return r.HC.Run("file", "read", "--on", r.Machine, path)
+}
+
+// RemoteGit is how a git call on another machine starts as an hc command line,
+// up to git's own arguments ("exec --on <machine> --cwd <dir> git <safe…> ").
+// Tests that fake hc key their answers on it.
+func RemoteGit(machine, dir string) string {
+	return strings.Join(remoteArgv(machine, dir), " ") + " "
 }
 
 // For picks Local for an empty machine, else Remote.
@@ -81,7 +103,6 @@ type Repo struct {
 var (
 	refsRe  = regexp.MustCompile(`(?i)\brefs\s+#(\d+)`)
 	fixesRe = regexp.MustCompile(`(?i)\bfixes\s+#(\d+)`)
-	hunkRe  = regexp.MustCompile(`^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
 )
 
 func (r Repo) git(args ...string) ([]byte, error) { return r.R.Git(r.Dir, args...) }
@@ -96,14 +117,36 @@ func nonEmptyLines(b []byte) []string {
 	return out
 }
 
-// DefaultBranch is origin's HEAD branch, else "main".
+// DefaultBranch is origin's HEAD branch; without origin a local "main", else a local "master", else the branch
+// of the main worktree (asked in a linked worktree, HEAD is that worktree's own branch), else the checked-out
+// branch, else "main".
 func (r Repo) DefaultBranch() string {
 	out, err := r.git("symbolic-ref", "--short", "refs/remotes/origin/HEAD")
-	b := strings.TrimPrefix(strings.TrimSpace(string(out)), "origin/")
-	if err != nil || b == "" {
-		return "main"
+	if b := strings.TrimPrefix(strings.TrimSpace(string(out)), "origin/"); err == nil && okRef(b) {
+		return b
 	}
-	return b
+	for _, b := range []string{"main", "master"} {
+		if _, err := r.git("rev-parse", "--verify", "--quiet", "refs/heads/"+b); err == nil {
+			return b
+		}
+	}
+	// git lists the main worktree first
+	if wts, err := r.Worktrees(); err == nil && len(wts) > 0 && wts[0].Branch != "" {
+		return wts[0].Branch
+	}
+	if out, err := r.git("symbolic-ref", "--short", "HEAD"); err == nil && okRef(strings.TrimSpace(string(out))) {
+		return strings.TrimSpace(string(out))
+	}
+	return "main"
+}
+
+// okRef reports whether a branch name may be handed to git as an argument:
+// not empty, and not starting with "-", which git would read as an option
+// (`git log --output=<file>` writes a file). `git branch` refuses such a name,
+// but whoever can write into .git can make the ref. Striker leaves such
+// branches out, so none reaches a command line.
+func okRef(name string) bool {
+	return name != "" && !strings.HasPrefix(name, "-")
 }
 
 func numbers(re *regexp.Regexp, s string) []int {
@@ -155,7 +198,10 @@ func (r Repo) Worktrees() ([]Worktree, error) {
 		case strings.HasPrefix(l, "worktree "):
 			ws = append(ws, Worktree{Path: l[len("worktree "):]})
 		case strings.HasPrefix(l, "branch ") && len(ws) > 0:
-			ws[len(ws)-1].Branch = strings.TrimPrefix(l[len("branch "):], "refs/heads/")
+			// a name git would read as an option counts as no branch (okRef)
+			if b := strings.TrimPrefix(l[len("branch "):], "refs/heads/"); okRef(b) {
+				ws[len(ws)-1].Branch = b
+			}
 		}
 	}
 	return ws, nil
@@ -169,7 +215,7 @@ func (r Repo) Branches() ([]string, error) {
 	}
 	var bs []string
 	for _, l := range nonEmptyLines(out) {
-		if l == "origin/HEAD" || l == "origin" {
+		if l == "origin/HEAD" || l == "origin" || !okRef(l) || !okRef(strings.TrimPrefix(l, "origin/")) {
 			continue
 		}
 		bs = append(bs, l)
@@ -227,6 +273,7 @@ func (r Repo) showSome(ref string, paths []string, got map[string][]byte) error 
 		return err
 	}
 	size := map[string]int{}
+	blob := map[string]string{}
 	for _, e := range strings.Split(string(out), "\x00") {
 		meta, p, ok := strings.Cut(e, "\t")
 		f := strings.Fields(meta)
@@ -234,16 +281,18 @@ func (r Repo) showSome(ref string, paths []string, got map[string][]byte) error 
 			continue
 		}
 		if n, err := strconv.Atoi(f[3]); err == nil && n >= 0 {
-			size[p] = n
+			size[p], blob[p] = n, f[2]
 		}
 	}
+	// The blobs are shown by the ids the listing gave, so sizes and contents are of the same objects also when the
+	// ref moves between the two calls.
 	args := []string{"show", "--no-textconv"}
 	var want []string
 	total := 0
 	for _, p := range paths {
 		if n, ok := size[p]; ok {
 			want = append(want, p)
-			args = append(args, ref+":"+p)
+			args = append(args, blob[p])
 			total += n
 		}
 	}
@@ -270,37 +319,13 @@ func (r Repo) ReadWorking(rel string) ([]byte, error) {
 	return r.R.Read(filepath.ToSlash(filepath.Join(r.Dir, rel)))
 }
 
-// Hunks returns the uncommitted changes of rel against HEAD.
-func (r Repo) Hunks(rel string) ([]Hunk, error) {
-	out, err := r.git("diff", "-U0", "HEAD", "--", rel)
+// InHead reports whether rel is a file of the HEAD commit. The answer comes
+// from what git lists, not from an error text, which git words in the
+// machine's language.
+func (r Repo) InHead(rel string) (bool, error) {
+	out, err := r.git("ls-tree", "--name-only", "HEAD", "--", rel)
 	if err != nil {
-		return nil, err
+		return false, err
 	}
-	var hs []Hunk
-	for _, l := range strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n") {
-		if m := hunkRe.FindStringSubmatch(l); m != nil {
-			h := Hunk{OldLines: 1, NewLines: 1}
-			h.OldStart, _ = strconv.Atoi(m[1])
-			if m[2] != "" {
-				h.OldLines, _ = strconv.Atoi(m[2])
-			}
-			h.NewStart, _ = strconv.Atoi(m[3])
-			if m[4] != "" {
-				h.NewLines, _ = strconv.Atoi(m[4])
-			}
-			hs = append(hs, h)
-			continue
-		}
-		if len(hs) == 0 || l == "" {
-			continue
-		}
-		h := &hs[len(hs)-1]
-		switch l[0] {
-		case '-':
-			h.Removed = append(h.Removed, l[1:])
-		case '+':
-			h.Added = append(h.Added, l[1:])
-		}
-	}
-	return hs, nil
+	return strings.TrimSpace(string(out)) != "", nil
 }

@@ -31,8 +31,11 @@ type Agent struct {
 	Seen       string `json:"seen,omitempty"` // when the status line last wrote, RFC 3339
 }
 
+// Crew is the list of agents. Error is set when hc could not list the terminals: the list is then empty because
+// nothing is known, not because nobody runs, and whoever shows it keeps what it showed before.
 type Crew struct {
 	Agents []Agent `json:"agents"`
+	Error  string  `json:"error,omitempty"`
 }
 
 // Leads and coordinators take bridge names, everyone else lower-decks names. STRIKER is the orchestrator's.
@@ -181,9 +184,11 @@ func readLocal(dir string, now time.Time) []statusline.Entry {
 	return out
 }
 
-// readRemote reads a machine's status line files of the last day with one hc call.
+// readRemote reads a machine's status line files of the last day with one hc call. The agents write that folder:
+// only plain files in it are read (no link, no pipe), and none larger than a status line file can be.
 func readRemote(c hc.Client, machine, dir string) []statusline.Entry {
-	out, err := c.R.Run("exec", "--on", machine, "find", dir, "-name", "*.json", "-mmin", "-1440", "-exec", "cat", "{}", "+")
+	out, err := c.R.Run("exec", "--on", machine, "find", dir, "-maxdepth", "1", "-type", "f", "-name", "*.json",
+		"-size", "-64k", "-mmin", "-1440", "-exec", "cat", "{}", "+")
 	if err != nil && len(out) == 0 {
 		return nil
 	}
@@ -195,6 +200,7 @@ func Build(c hc.Client, f fleet.Fleet, storePath, localAgents string, now time.T
 	crew := Crew{Agents: []Agent{}}
 	terms, err := c.List()
 	if err != nil {
+		crew.Error, _, _ = strings.Cut(err.Error(), "\n")
 		return crew
 	}
 	type member struct {

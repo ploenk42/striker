@@ -120,7 +120,163 @@ func Gather(r gitrepo.Repo, h hc.Client, gh issues.GH, now time.Time, x Extra) (
 		sorted = append(sorted, n)
 	}
 	sort.Strings(sorted)
+	// the ref a plan branch is read at: the local branch, else origin's
+	branchRef := map[string]string{}
+	for _, name := range sorted {
+		branchRef[name] = name
+		if !local[name] {
+			branchRef[name] = "origin/" + name
+		}
+	}
 
+	// OpenSpec: the default branch is read at its ref (not the working tree). With a store there, Build takes the
+	// changes from it and never looks at the legacy docs, so they are not read. Without one (or with one that
+	// cannot be read now, which a warning names) the repo is read the legacy way.
+	st, has, err := openspec.Read(r, def)
+	if err != nil {
+		in.Warnings = append(in.Warnings, "openspec on "+def+" unreadable: "+firstLine(err))
+	}
+	if err == nil && has {
+		gatherChanges(r, &in, st, sorted, branchRef, worktree)
+	} else {
+		gatherLegacy(r, &in, sorted, branchRef, worktree)
+	}
+
+	// Closed issues are asked of GitHub (a gh process and a call over the network) only when a task that is not
+	// done by its archive carries an issue; nothing else reads them. No origin or a non-GitHub origin: no issues
+	// to read, not an error.
+	in.Closed = map[int]bool{}
+	if hasIssues(in) {
+		if url, err := r.R.Git(r.Dir, "remote", "get-url", "origin"); err == nil {
+			if slug := issues.Slug(string(url)); slug != "" {
+				closed, err := issues.Closed(gh, slug)
+				if err != nil {
+					in.Warnings = append(in.Warnings, "closed issues unavailable: "+firstLine(err))
+				} else {
+					in.Closed = closed
+				}
+			}
+		}
+	}
+
+	machine := ""
+	if rm, ok := r.R.(gitrepo.Remote); ok {
+		machine = rm.Machine
+	}
+	roots := []string{r.Dir}
+	for _, w := range wts {
+		roots = append(roots, w.Path)
+	}
+	agents, err := gatherAgents(h, machine, roots, x.Repo)
+	if err != nil {
+		return in, fmt.Errorf("agents: %w", err)
+	}
+	in.Agents = agents
+	// Coordinators from their labels; with a reader, NeedsYou, NeedsTasks
+	// and Status from their status files (striker.repo names the file).
+	for _, a := range agents {
+		if a.Coordinator == "" {
+			continue
+		}
+		k := Coordinator{Change: a.Coordinator, Address: a.Address, State: a.Status}
+		if read != nil {
+			if a.Repo == "" {
+				k.Status = json.RawMessage(`{"error":"Terminal ohne Label striker.repo"}`)
+			} else {
+				k.Status = read(machine, a.Repo, a.Coordinator)
+				k.NeedsYou, k.NeedsTasks = status.CoordNeeds(k.Status)
+			}
+		}
+		in.Coordinators = append(in.Coordinators, k)
+	}
+	return in, nil
+}
+
+func firstLine(err error) string {
+	msg, _, _ := strings.Cut(err.Error(), "\n")
+	return msg
+}
+
+// hasIssues reports whether the state of any task depends on a GitHub issue: a task with an issue in a change
+// that is not archived (an archived change's tasks are done), or in a legacy plan.
+func hasIssues(in Inputs) bool {
+	if in.OpenSpec != nil {
+		for _, c := range in.OpenSpec.Changes {
+			if c.Archived != "" {
+				continue
+			}
+			for _, t := range c.Tasks {
+				if t.Issue != 0 {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	for _, p := range in.Plans {
+		for _, t := range p.Tasks {
+			if t.Issue != 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// gatherChanges fills in for a repo with an OpenSpec store st on its default branch. Of the plan branches only
+// those a change names are read, which is all Build looks at: the branch's commits beyond the default branch;
+// its merge commit when an archived change names it; and for an active change the branch's copy of the change's
+// own folder (tasks.md and plan.md count from there). A repo's other branches cost no git call, however many.
+func gatherChanges(r gitrepo.Repo, in *Inputs, st openspec.Store, sorted []string, branchRef, worktree map[string]string) {
+	def := in.Default
+	named, archived := map[string]bool{}, map[string]bool{}
+	for _, c := range st.Changes {
+		if _, ok := branchRef[c.Branch]; !ok {
+			continue // no such branch (not begun, or merged and deleted), or the default branch itself
+		}
+		named[c.Branch] = true
+		if c.Archived != "" {
+			archived[c.Branch] = true
+		}
+	}
+	for _, name := range sorted {
+		if !named[name] {
+			continue
+		}
+		ref := branchRef[name]
+		b := Branch{Name: name, Worktree: worktree[name]}
+		if archived[name] {
+			b.Merge = r.MergeCommit(ref, def)
+		}
+		if cs, err := r.Log(def+".."+ref, trunkLen); err == nil {
+			b.Commits = cs
+		}
+		in.Branches = append(in.Branches, b)
+	}
+	branches := map[string]openspec.Store{}
+	for _, c := range st.Changes {
+		ref, ok := branchRef[c.Branch]
+		if !ok || c.Archived != "" {
+			continue
+		}
+		bc, ok, err := openspec.ReadChange(r, ref, c.Name)
+		switch {
+		case err != nil:
+			in.Warnings = append(in.Warnings, "openspec on "+ref+" unreadable: "+firstLine(err))
+		case ok:
+			bs := branches[c.Branch]
+			bs.Changes = append(bs.Changes, bc)
+			branches[c.Branch] = bs
+		}
+	}
+	merged := openspec.Merge(st, branches)
+	in.OpenSpec = &merged
+}
+
+// gatherLegacy fills in for a repo without an OpenSpec store: specs and plans from docs/superpowers on the
+// default branch and on every plan branch (a topic may exist on its branch only).
+func gatherLegacy(r gitrepo.Repo, in *Inputs, sorted []string, branchRef, worktree map[string]string) {
+	def := in.Default
 	base := readDocs(r, def)
 	specs, pls := base.specs, map[string]plans.Plan{}
 	in.DefaultPlans = map[string]plans.Plan{}
@@ -133,14 +289,8 @@ func Gather(r gitrepo.Repo, h hc.Client, gh issues.GH, now time.Time, x Extra) (
 	for t, f := range base.planFiles {
 		in.PlanFiles[t] = f
 	}
-
-	branchRef := map[string]string{}
 	for _, name := range sorted {
-		ref := name
-		if !local[name] {
-			ref = "origin/" + name
-		}
-		branchRef[name] = ref
+		ref := branchRef[name]
 		b := Branch{Name: name, Worktree: worktree[name], Merge: r.MergeCommit(ref, def)}
 		if cs, err := r.Log(def+".."+ref, trunkLen); err == nil {
 			b.Commits = cs
@@ -179,71 +329,6 @@ func Gather(r gitrepo.Repo, h hc.Client, gh issues.GH, now time.Time, x Extra) (
 	}
 	sort.Slice(in.Specs, func(i, j int) bool { return in.Specs[i].Topic < in.Specs[j].Topic })
 	sort.Slice(in.Plans, func(i, j int) bool { return in.Plans[i].Topic < in.Plans[j].Topic })
-
-	// OpenSpec: like the legacy docs, the default branch is read at its ref
-	// (not the working tree); each plan branch's copy of a change wins. A
-	// read that fails on the default branch means no store (legacy path).
-	if st, has, err := openspec.Read(r, def); err == nil && has {
-		branches := map[string]openspec.Store{}
-		for _, name := range sorted {
-			bs, ok, err := openspec.Read(r, branchRef[name])
-			switch {
-			case err != nil:
-				msg, _, _ := strings.Cut(err.Error(), "\n")
-				in.Warnings = append(in.Warnings, "openspec on "+branchRef[name]+" unreadable: "+msg)
-			case ok:
-				branches[name] = bs
-			}
-		}
-		merged := openspec.Merge(st, branches)
-		in.OpenSpec = &merged
-	}
-
-	// No origin or a non-GitHub origin: no issues to read, not an error.
-	in.Closed = map[int]bool{}
-	if url, err := r.R.Git(r.Dir, "remote", "get-url", "origin"); err == nil {
-		if slug := issues.Slug(string(url)); slug != "" {
-			closed, err := issues.Closed(gh, slug)
-			if err != nil {
-				msg, _, _ := strings.Cut(err.Error(), "\n")
-				in.Warnings = append(in.Warnings, "closed issues unavailable: "+msg)
-			} else {
-				in.Closed = closed
-			}
-		}
-	}
-
-	machine := ""
-	if rm, ok := r.R.(gitrepo.Remote); ok {
-		machine = rm.Machine
-	}
-	roots := []string{r.Dir}
-	for _, w := range wts {
-		roots = append(roots, w.Path)
-	}
-	agents, err := gatherAgents(h, machine, roots, x.Repo)
-	if err != nil {
-		return in, fmt.Errorf("agents: %w", err)
-	}
-	in.Agents = agents
-	// Coordinators from their labels; with a reader, NeedsYou, NeedsTasks
-	// and Status from their status files (striker.repo names the file).
-	for _, a := range agents {
-		if a.Coordinator == "" {
-			continue
-		}
-		k := Coordinator{Change: a.Coordinator, Address: a.Address, State: a.Status}
-		if read != nil {
-			if a.Repo == "" {
-				k.Status = json.RawMessage(`{"error":"Terminal ohne Label striker.repo"}`)
-			} else {
-				k.Status = read(machine, a.Repo, a.Coordinator)
-				k.NeedsYou, k.NeedsTasks = status.CoordNeeds(k.Status)
-			}
-		}
-		in.Coordinators = append(in.Coordinators, k)
-	}
-	return in, nil
 }
 
 // normPath makes paths comparable: forward slashes, no trailing slash.

@@ -208,6 +208,31 @@ func registered(r gitrepo.Repo, branch string) (string, bool, error) {
 	return "", false, nil
 }
 
+// ownWorktree finds the worktree of change without the main checkout's word:
+// the registered worktree (not the first, which is the main checkout) that
+// holds the change's folder and has the branch that folder names (x-branch,
+// else the change's name) checked out. Every worktree cut from the default
+// branch holds the folder; only the change's own has its branch.
+func ownWorktree(r gitrepo.Repo, change string) (string, bool) {
+	wts, err := r.Worktrees()
+	if err != nil || len(wts) < 2 {
+		return "", false
+	}
+	for _, w := range wts[1:] {
+		if w.Branch == "" {
+			continue
+		}
+		branch, err := changeBranch(gitrepo.Repo{R: r.R, Dir: w.Path}, change)
+		if err != nil || branch != w.Branch {
+			continue
+		}
+		if _, err := r.R.Git(w.Path, "rev-parse", "--show-toplevel"); err == nil {
+			return w.Path, true
+		}
+	}
+	return "", false
+}
+
 // Place is where a change is worked on: its repo's machine, user and status
 // folder, the change worktree and the repo with a git runner as that user.
 type Place struct {
@@ -228,6 +253,11 @@ func FindWorktree(c hc.Client, f fleet.Fleet, repo, change string) (Place, error
 	r := gitrepo.Repo{R: t.runner(c.R), Dir: t.path}
 	branch, err := changeBranch(r, change)
 	if err != nil {
+		// The main checkout does not hold the change's folder: it has another branch checked out, or the
+		// change was archived there while a round of fixes still runs. The change's own worktree does.
+		if wt, ok := ownWorktree(r, change); ok {
+			return Place{Machine: t.machine, User: t.user, StatusDir: t.statusDir, Worktree: wt, Repo: r}, nil
+		}
 		return Place{}, err
 	}
 	wt, ok, err := registered(r, branch)
@@ -293,7 +323,12 @@ func Start(c hc.Client, run func(args ...string) ([]byte, error), f fleet.Fleet,
 		return "", err
 	}
 
-	existing, err := c.ListLabel("striker.coordinator", change)
+	existing, machines, err := c.Labelled("striker.coordinator", change)
+	if err == nil && t.machine != "" && hc.Cut(machines, t.machine) {
+		// hc lists none of the terminals of a machine it has no line to: "none" would be a guess, and a
+		// second coordinator in the same worktree the result
+		err = &hc.CutError{Machine: t.machine}
+	}
 	if err != nil {
 		return "", fmt.Errorf("kann nicht prüfen, ob %s schon einen Koordinator hat: %w", change, err)
 	}
@@ -345,26 +380,96 @@ func Start(c hc.Client, run func(args ...string) ([]byte, error), f fleet.Fleet,
 		}
 	}
 
-	statusFile := t.statusDir + "/" + repo + "--" + change + ".json"
-	if t.machine == "" {
-		uh, _ := os.UserHomeDir()
-		statusFile = filepath.Join(uh, ".striker", "status", repo+"--"+change+".json")
+	// From here on the coordinator runs and is labelled: what fails now leaves it without its brief, nothing
+	// more (BriefError), and whoever started it can send the brief later (Brief).
+	owed := func(err error) error {
+		return &BriefError{Address: addr, Repo: repo, Change: change, StatusFile: t.statusFile(repo, change), BriefPath: briefPath, Err: err}
 	}
+	// A coordinator whose program ended right away (Claude did not start, the folder was refused) is none: hc
+	// still answers for it, but it takes no brief, and "it runs" would be a lie the lead builds on.
 	_ = c.Wait(addr, 90) // a timeout is judged by the state below
 	info, err := c.Get(addr)
-	if err != nil {
-		return addr, err
+	switch {
+	case err != nil && c.Gone(addr, err):
+		return addr, ended(addr, change, "")
+	case err != nil:
+		return addr, owed(err)
+	case info.Finished():
+		return addr, ended(addr, change, info.Reason)
 	}
 	if info.Status != nil && (info.Status.State == "blocked" || info.Status.State == "working") {
-		return addr, &NotReadyError{Address: addr, State: info.Status.State, Repo: repo, Change: change, StatusFile: statusFile, BriefPath: briefPath}
+		return addr, &NotReadyError{Address: addr, State: info.Status.State, Repo: repo, Change: change, StatusFile: t.statusFile(repo, change), BriefPath: briefPath}
 	}
-
-	tpl, err := os.ReadFile(briefPath)
-	if err != nil {
-		return addr, err
-	}
-	if err := c.Send(addr, strings.TrimRight(FillBrief(string(tpl), repo, change, statusFile, t.user != ""), " \t\r\n")); err != nil {
-		return addr, fmt.Errorf("Einweisung nicht zugestellt: %w", err)
+	if err := t.brief(c, repo, change, addr, briefPath); err != nil {
+		if c.Gone(addr, err) {
+			return addr, ended(addr, change, "")
+		}
+		return addr, owed(err)
 	}
 	return addr, nil
+}
+
+// ended is the error of a coordinator whose program ended right after the start, why as hc gives it (exited,
+// killed, …) where known.
+func ended(addr, change, why string) error {
+	if why != "" {
+		why = " (" + why + ")"
+	}
+	return fmt.Errorf("Der Koordinator %s endete gleich nach dem Start%s; für '%s' läuft keiner", addr, why, change)
+}
+
+// BriefError: the coordinator was started and labelled, but its brief did not
+// reach it: hc failed after the start, or the brief could not be read or
+// sent. The coordinator is there (a second start of it is refused); it still
+// needs its brief. Like NotReadyError it carries the values to fill in by
+// hand.
+type BriefError struct {
+	Address                  string
+	Repo, Change, StatusFile string
+	BriefPath                string
+	Err                      error
+}
+
+func (e *BriefError) Error() string {
+	return fmt.Sprintf("Der Koordinator %s läuft, hat aber seine Einweisung noch nicht (%v). Die Einweisung %s schicken mit repo=%s change=%s status_file=%s.",
+		e.Address, e.Err, e.BriefPath, e.Repo, e.Change, e.StatusFile)
+}
+
+func (e *BriefError) Unwrap() error { return e.Err }
+
+// statusFile is where the coordinator of change reports.
+func (t target) statusFile(repo, change string) string {
+	if t.machine == "" {
+		uh, _ := os.UserHomeDir()
+		return filepath.Join(uh, ".striker", "status", repo+"--"+change+".json")
+	}
+	return t.statusDir + "/" + repo + "--" + change + ".json"
+}
+
+// brief sends the coordinator at addr its brief.
+func (t target) brief(c hc.Client, repo, change, addr, briefPath string) error {
+	tpl, err := os.ReadFile(briefPath)
+	if err != nil {
+		return err
+	}
+	text := FillBrief(string(tpl), repo, change, t.statusFile(repo, change), t.user != "")
+	if err := c.Send(addr, strings.TrimRight(text, " \t\r\n")); err != nil {
+		return fmt.Errorf("Einweisung nicht zugestellt: %w", err)
+	}
+	return nil
+}
+
+// Brief sends the coordinator of change at addr the brief it did not get from
+// Start because it was not ready then (NotReadyError): it sat in front of a
+// dialog, the folder's trust question for one. Whoever calls it has seen that
+// the coordinator is ready now.
+func Brief(c hc.Client, f fleet.Fleet, repo, change, addr, briefPath string) error {
+	if !changeRe.MatchString(change) {
+		return fmt.Errorf("ungültiger Change-Name %q (kebab-case)", change)
+	}
+	t, err := find(c, f, repo)
+	if err != nil {
+		return err
+	}
+	return t.brief(c, repo, change, addr, briefPath)
 }

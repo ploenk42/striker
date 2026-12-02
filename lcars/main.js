@@ -8,16 +8,25 @@ import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { spaces, agents, machines, run, props, setAgentOrder, window, openOverlay, closeOverlay, exec, home, shared, setShared, nextCommand } from "herdr";
 import * as fs from "fs/promises";
 import { board, pollFleet, pollCrew, fixStrikerPrompt, fleetCounts, showBoard, VIEW_KEY, CREW_KEY, POLL as FLEET_POLL } from "./striker.js";
-import { C, ROLE, STATUS, SPACE_COLORS, TEXT_MIN, TEXT_BODY, TOUCH } from "./palette.js";
+import { ROLE, STATUS, SPACE_COLORS, TEXT_MIN, TEXT_BODY, TOUCH, setTheme, themeFor } from "./palette.js";
+import { THEME_KEY } from "./keys.js";
 import { crewLines, crewEntry } from "./space.js";
 import { stardate } from "./stardate.js";
-import { bridge, bridgeBottom, bridgeRule, bottomCommand, checkBottom, restoreBottom, pollBridge, showBridge, pickChange, BRIDGE_KEY, TICK as BRIDGE_TICK } from "./bridge.js";
+import { bridge, bridgeBottom, bridgeRule, bottomCommand, checkBottom, restoreBottom, pollBridge, showBridge, pickChange,
+  setReaderScroll, BRIDGE_KEY, TICK as BRIDGE_TICK } from "./bridge.js";
 
 // leaving Striker's board or the Bridge: any click that picks a space, tab or agent shows the terminals again
 const toTerminals = () => {
   if (shared(VIEW_KEY) === "board") showBoard(false);
   if (shared(BRIDGE_KEY)) showBridge(null);
+  // Also when neither key says the work area shows something else: the keys do not outlive the app, the layout's
+  // shown child may (a layout file written by an older version of this mod names the board or the Bridge), and
+  // the click must bring the terminals back all the same.
+  run("layout.select", { stack: "work-view", child: "main" });
 };
+// Whether the system presents the window (false: minimised, hidden; on macOS also fully covered or on another
+// Space). Timers skip their work while it does not: nobody sees a redraw, and every poll makes striker serve work.
+const presented = () => window()?.visible !== false;
 // Striker's board and the Bridge share the work area: showing the board hides the Bridge
 const toBoard = (on) => { if (on) { restoreBottom(); setShared(BRIDGE_KEY, null); } showBoard(on); };
 
@@ -64,7 +73,8 @@ async function shepherdr() {
   // merging counts as working: Shepherdr is busy with it
   return { url, need: asks.length + count("need"), ready: count("ready"), working: count("work", "merging") };
 }
-const OPENER = { macos: ["open"], windows: ["cmd", "/c", "start", ""], linux: ["xdg-open"] };
+// the system's opener; Windows without a shell (`cmd /c start` reads an "&" in the address as another command)
+const OPENER = { macos: ["open"], windows: ["rundll32", "url.dll,FileProtocolHandler"], linux: ["xdg-open"] };
 const openUrl = (url) => {
   const [cmd, ...args] = OPENER[window()?.platform] ?? OPENER.linux;
   return exec(cmd, [...args, url]).catch(() => {});
@@ -90,46 +100,70 @@ export default class Lcars extends View {
   init(_props, cx) {
     this.now = Date.now();
     const part = _props?.part ?? props()?.part;
-    // the top part's stardate is a clock with seconds; every other part only needs the time now and then
-    cx.timer.every(part === "top" ? 1000 : 15000, (cx) => { this.now = Date.now(); cx.notify(); });
+    // A timer only where a time is drawn: the top part's stardate is a clock with seconds; the board and the
+    // Bridge say how long ago something was. Every other part redraws when what it shows changes. No timer works
+    // while the window is not presented; `paused` then makes the next draw catch up (render).
+    this.paused = false;
+    const idle = () => { if (presented()) return false; this.paused = true; return true; };
+    const tick = { top: 1000, board: 15000, bridge: 15000 }[part];
+    if (tick) cx.timer.every(tick, (cx) => { if (idle()) return; this.now = Date.now(); cx.notify(); });
     // the status arm shows Shepherdr; it polls on its own and redraws only when the answer changed
     this.shep = undefined; // undefined: not asked yet, null: not running
     // the sidebar no longer shows Shepherdr; the status arm still does, and only while it runs
     if (part === "bottom") {
       this.poll(cx);
-      cx.timer.every(POLL, (cx) => this.poll(cx));
+      cx.timer.every(POLL, (cx) => {
+        if (idle()) return;
+        this.poll(cx);
+        // the row counts the machines, and nothing says that the host draws this part again when one is added or
+        // taken away: look, and draw when the count is another than the one drawn
+        if (machines().filter((m) => m.name).length !== this.away) cx.notify();
+      });
     }
     // Striker's fleet: the sidebar (always shown) keeps it fresh for the board and the status arm
     if (part === "side" || part === "board") {
       cx.spawn(async () => { await pollFleet(); });
       if (part === "side") {
         cx.spawn(async () => { await pollCrew(); fixStrikerPrompt(); });
-        cx.timer.every(FLEET_POLL, (cx) => cx.spawn(async () => { await pollFleet(); await pollCrew(); fixStrikerPrompt(); }));
+        cx.timer.every(FLEET_POLL, (cx) => { if (!idle()) cx.spawn(async () => { await pollFleet(); await pollCrew(); fixStrikerPrompt(); }); });
+        this.wake = () => { pollFleet(); pollCrew(); };
       }
     }
     // the Bridge asks Striker for its space only while it is shown; the tick itself fetches nothing
     if (part === "bridge") {
-      this.specScroll = ScrollHandle.new(); // SPEC mode's reading area: a heading click scrolls it
+      // the reading area of SPEC and PLAN.MD: a heading click scrolls it, another document starts at its top
+      this.specScroll = ScrollHandle.new();
+      setReaderScroll(this.specScroll);
       cx.spawn(async () => { await pollBridge(); });
-      cx.timer.every(BRIDGE_TICK, (cx) => cx.spawn(async () => { await pollBridge(); }));
+      cx.timer.every(BRIDGE_TICK, (cx) => { if (!idle()) cx.spawn(async () => { await pollBridge(); }); });
+      this.wake = () => { pollBridge(); };
     }
-    // the bottom field's rule keeps the layout file from holding a terminal the Bridge no longer shows
+    // the bottom field's rule keeps the layout file from holding a terminal the Bridge no longer shows (not in a
+    // check run of the mod: that copy knows nothing of what the person's Bridge shows)
     if (part === "bridge-rule") {
       checkBottom();
       cx.timer.every(BRIDGE_TICK, () => checkBottom());
     }
     if (part === "bridge-bottom") this.bottomBox = {};
-    // key commands (keys.json, herdr-app do): lcars.overview, lcars.plan, lcars.spec, lcars.terminals, lcars.coordinator, lcars.repo;
-    // the tab bar is always shown
+    // key commands (keys.json, herdr-app do): lcars.overview, lcars.plan, lcars.spec (they move from the shown place:
+    // a change stays between SPEC and PLAN), lcars.terminals, lcars.coordinator, lcars.repo, lcars.theme:<name>; the
+    // tab bar is always shown
     if (part === "tabs") {
       cx.spawn(async () => {
         for (;;) {
           const c = await nextCommand();
-          const pick = /^plan[:\s]+(\S+)$/.exec(String(c ?? ""));
-          if (pick) pickChange(pick[1]); // lcars.plan:<change>: PLAN of a change without a worktree
-          else if (c === "overview" || c === "plan" || c === "spec") showBridge(c);
-          else if (c === "terminals") toTerminals();
-          else if (c === "coordinator" || c === "repo") bottomCommand(c);
+          // one command that fails must not end the loop: every key and `herdr-app do lcars.…` would be dead
+          // until the app starts again, without a word
+          try {
+            const pick = /^plan[:\s]+(\S+)$/.exec(String(c ?? ""));
+            const theme = /^theme[:\s]+(\S+)$/.exec(String(c ?? ""));
+            if (pick) pickChange(pick[1]); // lcars.plan:<change>: PLAN of a change without a worktree
+            // lcars.theme:<name>: that theme until the app ends; a name that is no theme: the layout's own again
+            else if (theme) setShared(THEME_KEY, theme[1]);
+            else if (c === "overview" || c === "plan" || c === "spec") showBridge(c);
+            else if (c === "terminals") toTerminals();
+            else if (c === "coordinator" || c === "repo") bottomCommand(c);
+          } catch { /* the next command is taken as usual */ }
         }
       });
     }
@@ -147,6 +181,13 @@ export default class Lcars extends View {
   }
 
   render() {
+    // every part draws in the shown theme: the person's pick for this session, else the one named like the layout
+    setTheme(themeFor(shared(THEME_KEY), shared("layout")));
+    // The window is presented again after a pause of the timers: ask now, not at the next tick. Whether it is
+    // presented is read with every draw, not only while paused: a host that draws a part again for what its last
+    // draw read would otherwise not draw it when the window comes back.
+    const shown = presented();
+    if (this.paused && shown) { this.paused = false; this.now = Date.now(); this.wake?.(); }
     const part = props()?.part;
     if (part === "top") return this.top();
     if (part === "side") return this.side();
@@ -183,8 +224,8 @@ export default class Lcars extends View {
       .child(up(space?.machine ?? "this computer"));
     const arm = h_flex().w_full().h(ARM).flex_none().gap(GAP)
       .child(div().w(160).h_full().bg(ROLE.frame))
-      .child(div().w(70).h_full().bg(C.peach))
-      .child(div().flex_1().h_full().bg(C.tan))
+      .child(div().w(70).h_full().bg(ROLE.frame2))
+      .child(div().flex_1().h_full().bg(ROLE.frame3))
       .child(div().w(46).h_full().bg(ROLE.frame).rounded_tr(10).rounded_br(10));
     // the concave inner corner: black with a rounded top-left corner, over the elbow's orange
     const title = div().w_full().flex_1().bg(ROLE.frame).child(
@@ -266,30 +307,32 @@ export default class Lcars extends View {
   strikerSlab() {
     const n = fleetCounts();
     const on = shared(VIEW_KEY) === "board";
-    const need = n?.need ?? 0;
-    const color = on ? ROLE.active : need ? ROLE.alert : ROLE.done;
+    // counts from before striker serve stopped answering call nobody: the slab says STALE, neutral and still
+    const stale = !!n?.stale;
+    const need = stale ? 0 : n?.need ?? 0;
+    const color = on ? ROLE.active : stale ? ROLE.neutral : need ? ROLE.alert : ROLE.done;
     return pill(h_flex(), TOUCH).id("striker-slab").w_full().h(TOUCH).flex_none().bg(color).items_end().justify_between().pl(10).pb(2)
       .text_color(ROLE.ink).font_weight(700).cursor_pointer().hover((st) => st.opacity(0.85))
       .when(need > 0 && !on, (el) => el.loop("opacity", { from: 0.55, to: 1, period: 900 }))
       .on_click(() => toBoard(!on))
-      .child(div().text_size(TEXT_MIN).child(n ? (need ? `${two(need)} NEED YOU` : `${two(n.repos)} REPOS`) : "SCANNING"))
+      .child(div().text_size(TEXT_MIN).child(!n ? "SCANNING" : stale ? "STALE" : need ? `${two(need)} NEED YOU` : `${two(n.repos)} REPOS`))
       .child(div().text_size(TEXT_BODY).child(on ? "TERMINALS" : "STRIKER"));
   }
 
-  // the tab bar: the Bridge's pseudo-tabs OVERVIEW, PLAN and SPEC first (the shown one orange, else peach), then the
-  // space's tabs. No index numbers. While the Bridge shows, no real tab is marked active.
+  // the tab bar: the Bridge's pseudo-tabs OVERVIEW, PLAN and SPEC first (the shown one in the frame's colour, else
+  // in its second hue), then the space's tabs. No index numbers. While the Bridge shows, no real tab is marked active.
   tabs() {
     const space = spaces().find((s) => s.active);
     const view = shared(BRIDGE_KEY);
     // every tab is a TOUCH-high pill (the layout's tabs block is as high), TOUCH wide at least
     const pseudo = (mode, word) => h_flex().id(`tab-bridge-${mode}`).h(TOUCH).min_w(TOUCH).flex_none().px(18).rounded(TOUCH / 2)
-      .bg(view === mode ? ROLE.frame : C.peach).items_center().justify_center()
+      .bg(view === mode ? ROLE.frame : ROLE.frame2).items_center().justify_center()
       .text_color(ROLE.ink).text_size(TEXT_BODY).font_weight(700).cursor_pointer()
       .hover((st) => st.opacity(0.85))
       .on_click(() => showBridge(mode))
       .child(word);
     const pill = (t) => {
-      const color = t.active && !view ? ROLE.active : STATUS[t.status] ?? C.tan;
+      const color = t.active && !view ? ROLE.active : STATUS[t.status] ?? ROLE.frame3;
       return h_flex().id(`tab-${t.id}`).h(TOUCH).min_w(TOUCH).flex_none().px(18).rounded(TOUCH / 2).bg(color).items_center()
         .justify_center().text_color(ROLE.ink).text_size(TEXT_BODY).font_weight(700).cursor_pointer()
         .hover((st) => st.opacity(0.85))
@@ -312,8 +355,11 @@ export default class Lcars extends View {
 
   bottom() {
     const crew = agents();
-    const count = (s) => crew.filter((a) => a.status === s).length;
-    const away = machines().filter((m) => m.name).length;
+    // counted once per draw: how many agents are in each state, and what Striker's fleet says
+    const n = { working: 0, blocked: 0, done: 0 };
+    for (const a of crew) if (Object.hasOwn(n, a.status)) n[a.status]++;
+    const fleet = fleetCounts();
+    const away = this.away = machines().filter((m) => m.name).length; // kept: the timer looks whether it still holds
     const elbow = div().id("menu").w(SIDE).h_full().flex_none().bg(ROLE.neutral).rounded_bl(40)
       .flex().items_start().justify_end().pr(10).text_color(ROLE.ink).text_size(TEXT_MIN).font_weight(700)
       .cursor_pointer().hover((st) => st.bg(ROLE.hover)).on_click(() => menu("global", {}))
@@ -331,13 +377,13 @@ export default class Lcars extends View {
       .text_color(color).cursor_pointer().hover((st) => st.opacity(0.7)).on_click(click).child(text);
     const status = div().w_full().flex_1().bg(ROLE.neutral).child(
       h_flex().size_full().bg(ROLE.bg).rounded_bl(22).items_center().gap(18).pl(18).text_size(TEXT_MIN).font_weight(700)
-        .child(div().text_color(count("working") ? ROLE.working : ROLE.neutral).child(`${two(count("working"))} WORKING`))
-        .child(div().text_color(count("blocked") ? ROLE.alert : ROLE.neutral).child(`${two(count("blocked"))} NEED YOU`))
-        .child(div().text_color(count("done") ? ROLE.done : ROLE.neutral).child(`${two(count("done"))} DONE`))
-        .child(div().text_color(C.peach).child(`${two(away + 1)} MACHINES`))
+        .child(div().text_color(n.working ? ROLE.working : ROLE.neutral).child(`${two(n.working)} WORKING`))
+        .child(div().text_color(n.blocked ? ROLE.alert : ROLE.neutral).child(`${two(n.blocked)} NEED YOU`))
+        .child(div().text_color(n.done ? ROLE.done : ROLE.neutral).child(`${two(n.done)} DONE`))
+        .child(div().text_color(ROLE.frame2).child(`${two(away + 1)} MACHINES`))
         // Striker: repos whose lead needs the person; click opens the board
-        .when(!!fleetCounts(), (el) => el.child(cell("striker-status", fleetCounts().need ? ROLE.alert : ROLE.neutral,
-          `${two(fleetCounts().need)} STRIKER`, () => toBoard(true))))
+        .when(!!fleet, (el) => el.child(cell("striker-status", fleet.need && !fleet.stale ? ROLE.alert : ROLE.neutral,
+          fleet.stale ? "STRIKER STALE" : `${two(fleet.need)} STRIKER`, () => toBoard(true))))
         // Shepherdr: what waits on the human (needs an answer, or is ready to merge); click opens it. Quiet when it is not running
         .when(!!this.shep, (el) => el.child(cell("shepherdr-status",
           this.shep.need ? ROLE.alert : this.shep.ready ? ROLE.done : ROLE.neutral,
@@ -347,8 +393,8 @@ export default class Lcars extends View {
           () => run("app.palette"))));
     const arm = h_flex().w_full().h(16).flex_none().gap(GAP)
       .child(div().w(120).h_full().bg(ROLE.neutral))
-      .child(div().flex_1().h_full().bg(C.tan))
-      .child(div().w(90).h_full().bg(C.peach))
+      .child(div().flex_1().h_full().bg(ROLE.frame3))
+      .child(div().w(90).h_full().bg(ROLE.frame2))
       .child(div().w(46).h_full().bg(ROLE.frame).rounded_tr(8).rounded_br(8));
     return h_flex().id("bottom").size_full().bg(ROLE.bg).on_mouse_down("right", onRight(globalMenu))
       .child(elbow)

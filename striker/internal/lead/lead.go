@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/ploenk42/striker/striker/internal/fleet"
@@ -54,6 +55,20 @@ func (e *NotReadyError) Error() string {
 	return fmt.Sprintf("Der Lead ist noch nicht bereit (Status: %s). Bildschirm prüfen: hc read %s --lines 30; danach die Einweisung schicken.", e.State, e.Address)
 }
 
+// StatusFile is where the lead of r keeps its status file: in the status_dir
+// fleet.json names for r's machine, and on this computer (no machine, no entry
+// for "") under <home>/.striker/status, where the status report reads it. A
+// repo on another machine without a status_dir is an error.
+func StatusFile(f fleet.Fleet, r fleet.Repo, home string) (string, error) {
+	if dir := f.StatusDir[r.Machine]; dir != "" {
+		return dir + "/" + r.Name + ".json", nil
+	}
+	if r.Machine != "" {
+		return "", fmt.Errorf("fleet.json hat kein status_dir für %s", r.Machine)
+	}
+	return filepath.Join(home, ".striker", "status", r.Name+".json"), nil
+}
+
 // Start makes a lead's space and briefs it. run executes herdr-app commands.
 func Start(c hc.Client, run func(args ...string) ([]byte, error), f fleet.Fleet, repo, briefPath string) (string, error) {
 	var r *fleet.Repo
@@ -67,7 +82,18 @@ func Start(c hc.Client, run func(args ...string) ([]byte, error), f fleet.Fleet,
 		return "", fmt.Errorf("Repo '%s' steht nicht in fleet.json.", repo)
 	}
 
-	existing, err := c.ListLabel("striker.lead", repo)
+	uh, _ := os.UserHomeDir()
+	statusFile, err := StatusFile(f, *r, uh)
+	if err != nil {
+		return "", err
+	}
+
+	existing, machines, err := c.Labelled("striker.lead", repo)
+	if err == nil && len(existing) == 0 && r.Machine != "" && hc.Cut(machines, r.Machine) {
+		// hc lists none of the terminals of a machine it has no line to: "none" would be a guess, and a
+		// second lead in the same checkout the result
+		err = &hc.CutError{Machine: r.Machine}
+	}
 	if err != nil {
 		return "", fmt.Errorf("kann nicht prüfen, ob %s schon einen Lead hat: %w", repo, err)
 	}
@@ -98,6 +124,13 @@ func Start(c hc.Client, run func(args ...string) ([]byte, error), f fleet.Fleet,
 	if err != nil {
 		return addr, err
 	}
+	if info.Finished() {
+		why := ""
+		if info.Reason != "" {
+			why = " (" + info.Reason + ")"
+		}
+		return addr, fmt.Errorf("Der Lead %s endete gleich nach dem Start%s; für %s läuft keiner", addr, why, repo)
+	}
 	if info.Status != nil && (info.Status.State == "blocked" || info.Status.State == "working") {
 		return addr, &NotReadyError{Address: addr, State: info.Status.State}
 	}
@@ -106,7 +139,6 @@ func Start(c hc.Client, run func(args ...string) ([]byte, error), f fleet.Fleet,
 	if err != nil {
 		return addr, err
 	}
-	statusFile := f.StatusDir[r.Machine] + "/" + repo + ".json"
 	brief := FillBrief(string(tpl), repo, r.Path, r.Machine, statusFile, r.User != "")
 	if err := c.Send(addr, strings.TrimRight(brief, " \t\r\n")); err != nil {
 		return addr, fmt.Errorf("Einweisung nicht zugestellt: %w", err)

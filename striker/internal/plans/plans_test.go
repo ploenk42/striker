@@ -99,6 +99,28 @@ func TestProseNotHeader(t *testing.T) {
 	}
 }
 
+// A line in a fenced code block is code: it ends no task, is no step, no heading and no "Depends on".
+func TestFencedLinesAreCode(t *testing.T) {
+	text := "# P\n\n### Task 1: A\n\n- [ ] **Step 1: build**\n\n  ```bash\n# first\n## not a heading\n- [x] quoted box\nDepends on: Task 3\n  ```\n\n" +
+		"- [x] **Step 2**\n\n### Task 2: B\n\n````markdown\n```\n### Task 9: quoted\n```\n````\n\n### Task 3: C\n"
+	p := ParsePlan("p.md", []byte(text))
+	if len(p.Tasks) != 3 {
+		t.Fatalf("tasks = %+v", p.Tasks)
+	}
+	a := p.Tasks[0]
+	if a.StepsTotal != 2 || a.StepsDone != 1 || len(a.DependsOn) != 0 ||
+		!strings.Contains(a.Body, "## not a heading") || !strings.Contains(a.Body, "Step 2") {
+		t.Errorf("task 1 = %+v", a)
+	}
+	if b := p.Tasks[1]; !strings.Contains(b.Body, "### Task 9: quoted") || p.Tasks[2].Title != "C" {
+		t.Errorf("task 2 = %+v, task 3 = %+v", b, p.Tasks[2])
+	}
+	s := ParseSpec("x-design.md", []byte("# T\n\n```\n# not the title\n## Not a heading\nBranch: no\n```\n\n## Why\n\nBranch: yes\n"))
+	if s.Title != "T" || !reflect.DeepEqual(s.Headings, []string{"Why"}) || s.Branch != "yes" {
+		t.Errorf("spec = %+v", s)
+	}
+}
+
 func TestParsePlanCRLF(t *testing.T) {
 	a := ParsePlan("x.md", []byte(planText))
 	b := ParsePlan("x.md", []byte(strings.ReplaceAll(planText, "\n", "\r\n")))

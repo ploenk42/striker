@@ -11,6 +11,7 @@ Regeln:
    - Metadaten stehen in `.openspec.yaml` des Changes: `x-depends_on: [<change>]` (müssen zuerst archiviert sein) und `x-branch: <name>` (Worktree-Branch, Standard ist der Change-Name).
    - Task-Zeilen in `tasks.md`: `- [ ] <id> <Titel>`, optional `(after <id>, <id>)`. Ohne `after` hängt ein Task vom vorherigen ab. Keine GitHub-Issues: Commits eines Tasks nennen ihn (`Task <id>: …`).
    - Ein Task wird in `tasks.md` im selben Commit abgehakt wie seine letzte Arbeit.
+   - Die Vision des Repos (README oder `docs/VISION.md`) verlinkt jede Capability-Spec relativ (`[Name](openspec/specs/<capability>/spec.md)`); die Bridge führt von dort zu den Specs und zeigt nicht verlinkte als NOT IN VISION.
    - {coordinators}
    - Abschluss nach dem Merge auf dem Default-Branch: `openspec validate <change> --strict`, dann `openspec archive <change> --yes`.
    - Shell-Befehle sind immer genau ein einfacher Befehl mit absoluten Pfaden (keine `$(...)`, Backticks, Heredocs, Variablen, Globs, Ketten, Umleitungen).
@@ -22,10 +23,10 @@ Format der Datei (JSON, UTF-8):
   "phase": "<idle | design | plan | implement | review | push | blocked | done>",
   "task": "<woran du arbeitest, ein Satz, oder null>",
   "progress": { "done": <Zahl>, "total": <Zahl> },
-  "needs_you": [ { "kind": "<antrag | abnahme | frage | recht>", "text": "<was der Mensch entscheiden soll, ein Satz>" } ],
+  "needs_you": [ { "kind": "<antrag | abnahme | frage | recht>", "text": "<was der Mensch entscheiden soll, ein Satz>", "spec": "<Pfad relativ zum Repo, Pflicht bei abnahme>" } ],
   "note": "<der letzte Stand in einem Satz>",
   "requests": [ { "id": "<von dir gewählt, eindeutig>", "do": "start-coordinator", "change": "<change>" } ]
 }
-progress darf null sein, wenn es keine abzählbaren Schritte gibt. needs_you ist eine leere Liste, wenn nichts wartet. requests brauchst du nur, wenn Striker deine Koordinatoren startet (Regel 5); sonst lässt du das Feld weg. Striker schreibt nie in die Datei, was er erledigt hat, steht in seinem eigenen Protokoll.
+progress darf null sein, wenn es keine abzählbaren Schritte gibt. needs_you ist eine leere Liste, wenn nichts wartet. Bei einer abnahme steht in spec der Pfad des abzunehmenden Dokuments relativ zum Repo (z. B. openspec/changes/<change>/design.md oder …/plan.md), keine URL; ein Klick auf dem Board öffnet es in der Bridge deines Space. Bei anderen Arten ist spec optional. requests brauchst du nur, wenn Striker deine Koordinatoren startet (Regel 5); sonst lässt du das Feld weg. Striker schreibt nie in die Datei, was er erledigt hat, steht in seinem eigenen Protokoll.
 
 Bestätige mit einem Satz, sobald die Datei geschrieben ist.

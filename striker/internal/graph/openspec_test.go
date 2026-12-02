@@ -26,6 +26,33 @@ func TestOpenSpecArchivedClaimsCommits(t *testing.T) {
 	}
 }
 
+// A change name used again: the archived change keeps its commits on its own lane with its own state, and the
+// new change of the same name is laid out with its own tasks.
+func TestOpenSpecNameUsedAgain(t *testing.T) {
+	trunk := []gitrepo.Commit{commit("c3", "c2", "b1"), commit("b1", "c1"), commit("c2", "c1"), commit("c1")}
+	old := plan("d", "done", nil, task(1, "done"))
+	old.Archived = "2026-11-21"
+	old.Commits = []gitrepo.Commit{commit("b1", "c1")}
+	old.MergePoint = "c3"
+	again := plan("d", "planned", nil, task(1, "todo"), task(2, "todo", 1))
+	dep := plan("e", "planned", []string{"d"}, task(1, "todo"))
+	for _, plans := range [][]repoview.PlanView{{again, old, dep}, {old, again, dep}} {
+		g := Layout(repoview.View{Default: "main", Trunk: trunk, Plans: plans})
+		checkSane(t, g)
+		if n := node(t, g, "c:b1"); n.Plan != "d" || n.State != "done" || n.Future {
+			t.Errorf("the archived change's commit = %+v", n)
+		}
+		t1, t2 := node(t, g, "t:d:1"), node(t, g, "t:d:2")
+		if t1.State != "todo" || !t1.Future || t2.Col <= t1.Col || t1.Lane == node(t, g, "c:b1").Lane {
+			t.Errorf("the new change's tasks = %+v %+v", t1, t2)
+		}
+		// e depends on d: on the d that is still to do
+		if _, ok := hasEdge(g, "m:d", "t:e:1"); !ok {
+			t.Errorf("no edge from the new d's merge into e: %+v", g.Edges)
+		}
+	}
+}
+
 // "in progress" (and "needs_you") with a worktree or branch commits acts as active.
 func TestOpenSpecInProgressBranchCommits(t *testing.T) {
 	for _, state := range []string{"in progress", "needs_you"} {

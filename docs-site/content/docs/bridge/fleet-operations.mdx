@@ -13,9 +13,11 @@ and what waits on you.
 
 - The **STRIKER** button in the sidebar switches between the board and the terminals. Its colour already tells you
   something: red and pulsing while a repo needs you (`02 NEED YOU`), gold otherwise (`02 REPOS`), orange while the
-  board is shown (it then reads **TERMINALS**).
+  board is shown (it then reads **TERMINALS**). When `striker serve` no longer answers it turns grey and reads
+  `STALE`: the counts are from before, and nobody knows whether a lead still waits. It reads `STALE` too when
+  `striker serve` was not running when the app started; `SCANNING` only until the first ask has come back.
 - The **STRIKER** count in the status row at the bottom (`01 STRIKER`) opens the board as well. It counts the repos
-  that need you.
+  that need you (`STRIKER STALE` while `striker serve` does not answer).
 
 The board is drawn in the work view, the same place that otherwise shows the space's terminals. Nothing in the
 fleet stops or restarts when you switch.
@@ -26,14 +28,15 @@ The board reads `http://127.0.0.1:7522/status`, the same answer Striker reads, f
 [`striker serve`](/docs/setup/install). The sidebar asks every 20 seconds and keeps the answer in shared state, so the
 board, the STRIKER button and the status row always show the same thing. Striker's `/crew` answer adds the crew names
 (see below). The live state of a lead or coordinator comes straight from Herdr and wins over the polled one,
-because it is instant.
+because it is instant. While the window is minimised or hidden nothing is asked (and `striker serve` then stops
+rebuilding its reports); the first draw after that asks at once.
 
 ## The header
 
 | Part | Means | Click |
 | --- | --- | --- |
 | `STRIKER · FLEET OPERATIONS` | The board's title on the orange frame | – |
-| `SCAN <stardate>` | When `striker serve` last scanned the fleet. `· STALE` when that scan is more than a minute old or the last ask failed | – |
+| `SCAN <stardate>` | When `striker serve` last scanned the fleet. `· STALE` when that scan is more than a minute old or the last ask failed. `SCANNING` while the board waits for the ask it sends when it is opened | – |
 | **TALK TO STRIKER** | Striker's prompt | Gives the keyboard to Striker's prompt under the board (or, from elsewhere, goes to Striker's own pane) |
 | **TERMINALS** | Back to the terminals | Leaves the board |
 
@@ -68,7 +71,9 @@ The body scrolls when a repo has more to say than the column is tall. It holds, 
 
 1. **What waits on you:** one line for each `needs_you` entry in the lead's status file, with a red tag for its
    kind (`ANTRAG`, `ABNAHME`, `FRAGE`, `RECHT`; any other kind in capitals, `FRAGE` when none is given) and the
-   text. A click goes to the lead, when there is one.
+   text. A click on an entry with `spec` (the document to accept) opens the lead's space with its Bridge at that
+   document ([Navigation](/docs/bridge/navigation)); any other entry goes to the lead, when there is one. A
+   coordinator's entries under its line work the same way.
 2. **PHASE:** a row of five cells, DESIGN, PLAN, BUILD, REVIEW, PUSH. The current phase is orange, the ones before
    it tan, the rest dark. It is hidden while the lead is idle or done.
 3. **TASK:** what the lead says it is on (`NO TASK` when it says nothing).
