@@ -1,6 +1,11 @@
-# herdr-mods
+# Striker
 
-Herdr-Mods des Menschen: LCARS-Layout und -Mods (`lcars/`), Striker als Go-Programm (`striker/`).
+Striker führt eine Flotte von Claude-Code-Agenten über Repos und Rechner. Im Repo: Striker als Go-Programm
+(`striker/`), der LCARS-Rahmen für Herdr mit Fleet Operations und Bridge (`lcars/`, `layouts/`), die
+Dokumentationsseite (`docs-site/`). Jede Mod muss unter macOS und Windows laufen.
+
+Die README ist die Vision des Repos: Sie verlinkt jede Capability-Spec unter `openspec/specs/` relativ; eine
+neue Spec bekommt dort ihren Link im selben Change.
 
 ## Arbeitsweise: OpenSpec + Superpowers
 
