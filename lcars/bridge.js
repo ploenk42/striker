@@ -265,7 +265,7 @@ let asking = 0; // when the running poll started; one at a time across this mod'
 const due = { space: { key: "", at: 0 }, repo: { key: "", at: 0 }, doc: { key: "", at: 0 }, overview: { key: "", at: 0 },
   toc: { key: "", at: 0 } };
 let lastMode = null; // the mode the last poll saw: SPEC asks /doc at once when it opens
-let lastSeen = null; // where the last poll saw the Bridge: { machine, cwd } with the folder the space named
+let lastSeen = null; // where the last poll saw the Bridge: { machine, cwd } with the top it showed
 // The place's mode is still to be set, once git says what kind of checkout it is: "default" (the Bridge came to
 // another place) or "first" (the first poll of a shown Bridge). null: set, or not this poll's to set.
 let modeDue = null;
@@ -305,8 +305,10 @@ async function pollOnce() {
     const key = topKey(w.machine, path);
     const jump = shared(JUMP_KEY);
     const jumpedHere = samePlace(jump, w);
-    // Whether this is another place than the last poll saw is judged by what git has said by now: a folder git
-    // could not name a moment ago and names now is the same place, and its answers move to the name git gave it.
+    // Whether this is another place than the last poll showed is judged by what git has said by now about the top
+    // shown then: a folder git could not name a moment ago and names now (another spelling of it) is the same place,
+    // and its answers move to the name git gave it. A worktree inside another checkout that was shown as that
+    // checkout while git was silent is another place once git names it: its arrival is made then.
     if (lastSeen !== null && !samePlace(lastSeen, w)) {
       // Another place: a pick belongs to the place it was made in, so it goes, and the mode becomes this place's
       // default. The exception is a jump (openPlace: a board entry or a PLAN ▸ opened this space at a document):
@@ -329,7 +331,7 @@ async function pollOnce() {
     } else if (lastSeen === null && !pickFor(w)) {
       modeDue = "first";
     }
-    lastSeen = { machine: w.machine, cwd: raw.cwd };
+    lastSeen = { machine: w.machine, cwd: path };
     // The mode waits for git's word on the checkout (nothing is decided on a guess); all that belongs to arriving
     // at a place is done above without it. Where git named no top there is no repo to ask about, and mainCheckout
     // itself repeats a failed ask only after TOP_RETRY: a folder without a repo costs no git call per tick.
@@ -350,8 +352,12 @@ async function pollOnce() {
     }
     if (due.repo.key !== key || now - due.repo.at >= REPO_POLL) {
       due.repo = { key, at: now };
-      // an ask that got no answer (striker serve restarting) is repeated soon, not a whole minute later
-      if (!await ask(REPO_KEY, `${BASE}/repo?${q}`, w, path)) due.repo.at = now - REPO_POLL + SPACE_POLL;
+      // An ask that got no answer (striker serve restarting) is repeated soon, not a whole minute later, and so is
+      // one answered with an error (a git call through hc that timed out once). Only "no repo here" holds: a folder
+      // without one does not become a repo from one moment to the next.
+      const answered = await ask(REPO_KEY, `${BASE}/repo?${q}`, w, path);
+      const err = shared(REPO_KEY)?.error;
+      if (!answered || (err && repoNotice(err) !== "NO REPO FOR THIS SPACE")) due.repo.at = now - REPO_POLL + SPACE_POLL;
     }
     // /overview in every mode: OVERVIEW's rows, and for SPEC and PLAN the vision, its links and the capabilities
     // each change touches
@@ -474,12 +480,23 @@ export function openPlace(spaceId, place) {
 
 // Striker's board: the document a needs_you entry names (`spec`, as the agent wrote it: relative to its repo, or an
 // absolute path inside it), shown in the asking agent's space. false: no such space, or no Markdown file of its
-// repo (the board then focuses the terminal).
-export function openSpec(spaceId, spec) {
+// repo (the board then focuses the terminal). An absolute path is made relative to the worktree's top as git names
+// it. Where git was not asked about the space's folder yet, the top known now is a guess (for a worktree kept inside
+// another checkout, that checkout): git is asked first and the jump follows its answer; `otherwise` runs when that
+// answer shows no Markdown file of the repo after all.
+export function openSpec(spaceId, spec, otherwise = () => {}) {
   const w = whereOf(spaces().find((x) => x.id === spaceId));
   if (!w) return false;
-  const rel = repoRelative(spec, w.cwd);
-  return rel ? openPlace(spaceId, placeFor(rel)) : false;
+  if (repoRelative(spec, "") !== null || gitNamed(w.machine, w.raw)) {
+    const rel = repoRelative(spec, w.cwd);
+    return rel ? openPlace(spaceId, placeFor(rel)) : false;
+  }
+  if (!repoRelative(spec, w.cwd)) return false; // not even inside the folder known now
+  toplevel(w.machine, w.raw).then((top) => {
+    const rel = repoRelative(spec, top);
+    if (!rel || !openPlace(spaceId, placeFor(rel))) otherwise();
+  }).catch(() => otherwise());
+  return true;
 }
 
 // A web or mail link (nav.js lets nothing else out): the system's opener, errors ignored. Windows without a shell:

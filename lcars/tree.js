@@ -86,11 +86,12 @@ export function treeLayout(graph, { width, height, plans = [], topic = null }) {
     if (p?.topic && (!old || (old.archived && !p.archived))) byPlan.set(p.topic, p);
   }
   const states = new Map([...byPlan].map(([t, p]) => [t, laneState(p)]));
-  // and the archived change of a name another plan stands for (the newest of them): the lane of its commits is its
-  // own, not the new change's
+  // and the archived change of a name an open plan stands for (the newest of them): the lane of its commits is its
+  // own, not the new change's. A name with no open change is the newest archive's (byPlan), past lanes and all.
   const older = new Map();
   for (const p of plans ?? []) {
-    if (!p?.topic || !p.archived || byPlan.get(p.topic) === p) continue;
+    const stands = byPlan.get(p?.topic);
+    if (!p?.topic || !p.archived || stands === p || stands?.archived) continue;
     if (!older.has(p.topic) || String(p.archived) > String(older.get(p.topic).archived)) older.set(p.topic, p);
   }
   const laneOf = new Map(lanes.map((l) => [l.index, l]));

@@ -144,9 +144,14 @@ export function showBoard(on) {
   // it changes while the board is hidden). So the board says SCANNING, not that old time with STALE, until the ask
   // that goes out now has answered (pollFleet writes the answer over the mark).
   const f = shared(FLEET_KEY);
-  if (f && !f.pending) setShared(FLEET_KEY, { ...f, pending: true });
+  if (f && !waiting(f, Date.now())) setShared(FLEET_KEY, { ...f, pending: Date.now() });
   pollFleet();
 }
+// Whether the board still waits for the ask it started when it was opened (`pending`: when that was). Not for ever:
+// an ask that gets no answer at all (striker serve takes the connection and says nothing) is given up on after
+// SCAN_WAIT, and the board shows what it has, marked STALE.
+const SCAN_WAIT = 30000;
+const waiting = (f, now) => typeof f?.pending === "number" && now - f.pending < SCAN_WAIT;
 // Striker: the Claude with the label striker.self (e.g. as the lead of herdr-mods), else the one in the space STRIKER
 const strikerAgent = () => {
   const self = strikerSelf(terminals(), agents().map((a) => a.address));
@@ -187,7 +192,7 @@ function openNeed(address, n) {
   if (typeof n?.spec === "string" && address) {
     const want = parseAddress(address);
     const a = agents().find((x) => { const p = parseAddress(x.address, x.machine); return p.id === want.id && p.machine === want.machine; });
-    if (a?.space && openSpec(a.space, n.spec)) return;
+    if (a?.space && openSpec(a.space, n.spec, () => focusLead(address))) return;
   }
   focusLead(address);
 }
@@ -319,9 +324,9 @@ function column(v, now) {
 }
 
 // SCAN time comes from the report's own `updated`; old or failed data is marked STALE. While the board waits for
-// the ask it started when it was opened (`pending`), it says so.
+// the ask it started when it was opened (`pending`), it says so, for SCAN_WAIT at most.
 function scanText(f, now) {
-  if (!f?.at || f.pending) return "SCANNING";
+  if (!f?.at || waiting(f, now)) return "SCANNING";
   const t = Date.parse(f.updated ?? "") || f.at;
   const stale = f.ok === false || now - t > 60000;
   return `SCAN ${stardate(t)}${stale ? " · STALE" : ""}`;
