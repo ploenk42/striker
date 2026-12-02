@@ -228,37 +228,80 @@ func mainPathOf(r gitrepo.Repo) (string, bool) {
 	return r.Dir, true
 }
 
-// main is mainPath, asked of git at most once per memoTTL.
+// main is mainPath, asked of git at most once per memoTTL, and only where
+// that folder is a checkout. A repo kept as a bare .git folder with its
+// worktrees beside it has no main checkout: the folder above .git is no
+// worktree, and the repo read "by its main checkout" would be refused. Such
+// a worktree stands for itself.
 func (s real) main(machine string, r gitrepo.Repo) string {
 	k := memoKey("main", machine, r.Dir)
 	if m, ok := s.memo.get(k); ok {
 		return m
 	}
 	m, ok := mainPathOf(r)
+	if ok && normTop(m) != normTop(r.Dir) {
+		out, err := r.R.Git(m, "rev-parse", "--show-toplevel")
+		switch {
+		case err != nil && hc.Unreached(err):
+			return r.Dir // git was not reached: no answer to keep
+		case err != nil || normTop(string(out)) != normTop(m):
+			m = r.Dir
+		}
+	}
 	if ok {
 		s.memo.put(k, m)
 	}
 	return m
 }
 
-// tracked reports an error unless rel is a tracked, plain file of r, so /doc
-// reads nothing git does not know and follows no link: a tracked symlink
-// (mode 120000) would be read as whatever it points at, with the person's
-// rights. Asked of git at most once per memoTTL for a file that passed.
+// plainMode reports whether mode is git's mode of a regular file. Everything
+// else is no text to read: a link (120000) would be read as whatever it
+// points at, with the person's rights.
+func plainMode(mode string) bool { return mode == "100644" || mode == "100755" }
+
+// tracked reports an error unless rel is a tracked, plain file of r, in the
+// index and in the working tree, so /doc reads nothing git does not know and
+// follows no link. rel is taken as the name it is: as a pattern, `*.md` or
+// `:(top)x.md` would pass once they match any tracked file, and the file read
+// after that is the one literally so named. Asked of git at most once per
+// memoTTL for a file that passed; a file swapped for a link within that time
+// is still read until the check is made again.
 func (s real) tracked(machine string, r gitrepo.Repo, rel string) error {
 	k := memoKey("tracked", machine, r.Dir, rel)
 	if _, ok := s.memo.get(k); ok {
 		return nil
 	}
-	out, err := r.R.Git(r.Dir, "ls-files", "-s", "--error-unmatch", "--", rel)
+	out, err := r.R.Git(r.Dir, "--literal-pathspecs", "ls-files", "-s", "-z", "--error-unmatch", "--", rel)
 	if err != nil {
 		return fmt.Errorf("%s is not tracked", rel)
 	}
-	entries := strings.Split(strings.TrimSpace(strings.ReplaceAll(string(out), "\r\n", "\n")), "\n")
-	for _, e := range entries { // "<mode> <object> <stage>\t<path>", more than one while a merge is unresolved
-		if mode, _, _ := strings.Cut(strings.TrimSpace(e), " "); mode != "100644" && mode != "100755" {
+	n := 0
+	// "<mode> <object> <stage>\t<path>" each, more than one while a merge is unresolved; with -z the path is
+	// not quoted, so it is rel or it is another file (rel named a folder)
+	for _, e := range strings.Split(string(out), "\x00") {
+		if e == "" {
+			continue
+		}
+		meta, name, ok := strings.Cut(e, "\t")
+		if !ok || name != rel {
+			return fmt.Errorf("%s is not tracked", rel)
+		}
+		if mode, _, _ := strings.Cut(meta, " "); !plainMode(mode) {
 			return fmt.Errorf("%s is not a plain file", rel)
 		}
+		n++
+	}
+	if n == 0 {
+		return fmt.Errorf("%s is not tracked", rel)
+	}
+	// The index says what was staged; what is read is the working tree. A file replaced there by a link since
+	// shows as ":100644 120000 … T". Only the modes are compared (no filter, no diff driver runs for --raw).
+	out, err = r.R.Git(r.Dir, "--literal-pathspecs", "diff-files", "--raw", "-z", "--", rel)
+	if err != nil {
+		return fmt.Errorf("%s: the working tree could not be compared", rel)
+	}
+	if f := strings.Fields(strings.SplitN(string(out), "\x00", 2)[0]); len(f) >= 2 && !plainMode(f[1]) && f[1] != "000000" {
+		return fmt.Errorf("%s is not a plain file", rel)
 	}
 	s.memo.put(k, "")
 	return nil

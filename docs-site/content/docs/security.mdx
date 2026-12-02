@@ -67,7 +67,9 @@ The line between the person and `awayteam` is crossed in these ways only:
   runs only git commands that read, each with the pager, the fsmonitor hook and signature checks switched off
   on its command line, and never `git diff` (which would run a repo's filters and diff drivers): it compares a
   file with its committed version itself. Branch names that look like options are ignored, and `/doc` serves
-  only tracked, plain `.md` files (no link).
+  only tracked, plain `.md` files: the name is taken as it is (no pattern, so `*.md` names no file), and a file
+  that is a link, in the index or in the working tree, is refused. That check is kept for a minute per file; a
+  file an agent swaps for a link within that minute is still read until the check is made again.
 
 ## The rules
 

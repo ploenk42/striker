@@ -323,7 +323,12 @@ func Start(c hc.Client, run func(args ...string) ([]byte, error), f fleet.Fleet,
 		return "", err
 	}
 
-	existing, err := c.ListLabel("striker.coordinator", change)
+	existing, machines, err := c.Labelled("striker.coordinator", change)
+	if err == nil && t.machine != "" && hc.Cut(machines, t.machine) {
+		// hc lists none of the terminals of a machine it has no line to: "none" would be a guess, and a
+		// second coordinator in the same worktree the result
+		err = &hc.CutError{Machine: t.machine}
+	}
 	if err != nil {
 		return "", fmt.Errorf("kann nicht prüfen, ob %s schon einen Koordinator hat: %w", change, err)
 	}
@@ -375,16 +380,43 @@ func Start(c hc.Client, run func(args ...string) ([]byte, error), f fleet.Fleet,
 		}
 	}
 
+	// From here on the coordinator runs and is labelled: what fails now leaves it without its brief, nothing
+	// more (BriefError), and whoever started it can send the brief later (Brief).
+	owed := func(err error) error {
+		return &BriefError{Address: addr, Repo: repo, Change: change, StatusFile: t.statusFile(repo, change), BriefPath: briefPath, Err: err}
+	}
 	_ = c.Wait(addr, 90) // a timeout is judged by the state below
 	info, err := c.Get(addr)
 	if err != nil {
-		return addr, err
+		return addr, owed(err)
 	}
 	if info.Status != nil && (info.Status.State == "blocked" || info.Status.State == "working") {
 		return addr, &NotReadyError{Address: addr, State: info.Status.State, Repo: repo, Change: change, StatusFile: t.statusFile(repo, change), BriefPath: briefPath}
 	}
-	return addr, t.brief(c, repo, change, addr, briefPath)
+	if err := t.brief(c, repo, change, addr, briefPath); err != nil {
+		return addr, owed(err)
+	}
+	return addr, nil
 }
+
+// BriefError: the coordinator was started and labelled, but its brief did not
+// reach it: hc failed after the start, or the brief could not be read or
+// sent. The coordinator is there (a second start of it is refused); it still
+// needs its brief. Like NotReadyError it carries the values to fill in by
+// hand.
+type BriefError struct {
+	Address                  string
+	Repo, Change, StatusFile string
+	BriefPath                string
+	Err                      error
+}
+
+func (e *BriefError) Error() string {
+	return fmt.Sprintf("Der Koordinator %s läuft, hat aber seine Einweisung noch nicht (%v). Die Einweisung %s schicken mit repo=%s change=%s status_file=%s.",
+		e.Address, e.Err, e.BriefPath, e.Repo, e.Change, e.StatusFile)
+}
+
+func (e *BriefError) Unwrap() error { return e.Err }
 
 // statusFile is where the coordinator of change reports.
 func (t target) statusFile(repo, change string) string {

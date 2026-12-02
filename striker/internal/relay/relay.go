@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/ploenk42/striker/striker/internal/fleet"
@@ -24,7 +25,34 @@ type Relay struct {
 	// Logf reports what cannot be answered to anyone; may be nil.
 	Logf func(format string, a ...any)
 
-	files Reader // which status files were read, so only changed ones are read again
+	files Reader               // which status files were read, so only changed ones are read again
+	said  map[string]time.Time // what say logged, and when
+}
+
+// sayAgain is how long say keeps a line to itself after logging it.
+const sayAgain = time.Hour
+
+// say logs like Logf, but the same line only once in sayAgain: what a tick
+// finds wrong it finds wrong again at the next one (a machine that is away, a
+// brief that cannot be sent), and a line every tick would bury the log.
+func (r *Relay) say(format string, a ...any) {
+	if r.Logf == nil {
+		return
+	}
+	line, now := fmt.Sprintf(format, a...), time.Now()
+	if at, ok := r.said[line]; ok && now.Sub(at) < sayAgain {
+		return
+	}
+	for l, at := range r.said {
+		if now.Sub(at) >= sayAgain {
+			delete(r.said, l)
+		}
+	}
+	if r.said == nil {
+		r.said = map[string]time.Time{}
+	}
+	r.said[line] = now
+	r.Logf("%s", line)
 }
 
 // Tick first sends the answers that have not reached their requesters yet
@@ -38,13 +66,16 @@ func (r *Relay) Tick(ctx context.Context) error {
 		return err
 	}
 	f := r.Fleet()
-	if err := Briefs(r.C, f, r.Briefs, r.L, r.Logf); err != nil {
+	if err := Briefs(r.C, f, r.Briefs, r.L, r.say); err != nil {
 		return err
 	}
 	// a machine's requests are handled once its old files were looked through (Baseline)
-	ready, err := Baseline(r.C, f, r.L, time.Now())
+	ready, held, err := Baseline(r.C, f, r.L, time.Now(), r.say)
 	if err != nil {
 		return err
+	}
+	for m, why := range held {
+		r.say("relay: Anfragen von %s warten: %s", m, why)
 	}
 	for _, file := range r.files.Read(r.C, f) {
 		if !ready[file.Machine] {

@@ -193,14 +193,27 @@ func TestReadArchivedDate(t *testing.T) {
 }
 
 // readLog is fakeRunner that notes which files were read.
+// readLog notes what is read: got, the files read one by one (git show <ref>:<path>, or the working file), and
+// batch, the files the one read of a whole ref asks for (ShowAll lists them first, `ls-tree -r -l -z <ref> --
+// <paths>`). The fake's listing is no answer to that, so ShowAll fails and every file is read again by itself:
+// both lists must hold the same files.
 type readLog struct {
 	fakeRunner
-	got []string
+	got   []string
+	batch []string
 }
 
 func (r *readLog) Git(dir string, args ...string) ([]byte, error) {
 	if args[0] == "show" {
 		r.got = append(r.got, args[1][strings.Index(args[1], ":")+1:])
+	}
+	if args[0] == "ls-tree" && len(args) > 2 && args[2] == "-l" {
+		for i, a := range args {
+			if a == "--" {
+				r.batch = append(r.batch, args[i+1:]...)
+				break
+			}
+		}
 	}
 	return r.fakeRunner.Git(dir, args...)
 }
@@ -244,6 +257,14 @@ func TestReadChange(t *testing.T) {
 		if !reflect.DeepEqual(fr.got, want) {
 			t.Errorf("ref %q: read %v, want %v", ref, fr.got, want)
 		}
+		// at a ref the one read of all files asks for the same three; the working tree has no such read
+		sort.Strings(fr.batch)
+		if ref == "" {
+			want = nil
+		}
+		if !reflect.DeepEqual(fr.batch, want) {
+			t.Errorf("ref %q: the batch asks for %v, want %v", ref, fr.batch, want)
+		}
 	}
 	// no such change, and names that are no change folder
 	for _, name := range []string{"nope", "", "..", "archive", "a/b", `a\b`} {
@@ -266,8 +287,14 @@ func TestReadSkipsDeltas(t *testing.T) {
 		t.Fatalf("store = %+v %v", s, err)
 	}
 	sort.Strings(fr.got)
-	if want := []string{"openspec/changes/a/tasks.md", "openspec/specs/room/spec.md"}; !reflect.DeepEqual(fr.got, want) {
+	want := []string{"openspec/changes/a/tasks.md", "openspec/specs/room/spec.md"}
+	if !reflect.DeepEqual(fr.got, want) {
 		t.Errorf("read %v, want %v", fr.got, want)
+	}
+	// the one read of the whole ref, which is the read that counts on a real repo, asks for no delta either
+	sort.Strings(fr.batch)
+	if !reflect.DeepEqual(fr.batch, want) {
+		t.Errorf("the batch asks for %v, want %v", fr.batch, want)
 	}
 }
 

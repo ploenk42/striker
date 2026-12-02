@@ -100,6 +100,10 @@ up to 90 s for Claude to be ready and sends the lead brief (`briefs/lead.md`) wi
 Claude is still working or blocked after the wait, it prints how to check the screen and exits with 2; the brief is
 then sent by hand.
 
+It also refuses while hc has no line to the repo's machine (`hc machine ls` shows it as `connecting`,
+`needs_login` or `unreachable`): hc then lists none of that machine's terminals, so "no lead listed" would be a
+guess and a second lead in the same checkout the result. The same holds for `start-coordinator`.
+
 ```text
 striker start-lead alpha
 ```
@@ -122,6 +126,11 @@ command:
    fleet `user`, if set);
 5. labels the terminal `striker.repo=<repo>` and `striker.coordinator=<change>`;
 6. sends `briefs/coordinator.md`, filled with repo, change and status file.
+
+If the coordinator is still working or blocked when the brief is due (the folder's trust question, a login), or
+hc fails between the start and the brief, the command says that the coordinator runs without its brief and
+prints the values to send it by hand (brief file, repo, change, status file). A second `start-coordinator` would
+be refused then: the coordinator is there.
 
 The coordinator's status file is `<status_dir>/<repo>--<change>.json` on a remote machine and
 `~/.striker/status/<repo>--<change>.json` on this computer. `striker start-coordinator --help` prints a short summary.

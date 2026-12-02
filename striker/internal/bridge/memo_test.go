@@ -31,6 +31,9 @@ func (g *countGit) working() string {
 }
 
 func (g *countGit) Git(dir string, args ...string) ([]byte, error) {
+	if args[0] == "--literal-pathspecs" { // git's own option before the command; the command is what is counted
+		args = args[1:]
+	}
 	k := strings.Join(args, " ")
 	word := args[0]
 	if len(args) > 1 && !strings.HasPrefix(args[1], "-") {
@@ -45,11 +48,13 @@ func (g *countGit) Git(dir string, args ...string) ([]byte, error) {
 		return []byte(dir + "\n"), nil
 	case k == "rev-parse --path-format=absolute --git-common-dir":
 		return []byte("/main/.git\n"), nil
-	case strings.HasPrefix(k, "ls-files -s --error-unmatch"):
+	case strings.HasPrefix(k, "ls-files -s -z --error-unmatch"):
 		if strings.HasSuffix(k, "untracked.md") {
 			return nil, errors.New("pathspec did not match")
 		}
-		return []byte("100644 0123 0\tx\n"), nil
+		return []byte("100644 0123 0\t" + args[len(args)-1] + "\x00"), nil
+	case strings.HasPrefix(k, "diff-files --raw -z -- "):
+		return nil, nil // the working file has the type the index has
 	case strings.HasPrefix(k, "show HEAD:"):
 		if g.isNew || g.showErr {
 			return nil, errors.New("fatal: path does not exist in 'HEAD'") // git words this in the machine's language
@@ -86,8 +91,9 @@ func TestDocAsksGitOncePerMemoTTL(t *testing.T) {
 			t.Fatalf("doc %d: %+v %v", i, d, err)
 		}
 	}
-	// the guard and the tracked check once; the HEAD version every time, which is the one git call a read costs
-	want := map[string]int{"rev-parse": 1, "ls-files": 1, "show HEAD:docs/a.md": 3}
+	// the guard and the tracked check (index and working tree) once; the HEAD version every time, which is the
+	// one git call a read costs
+	want := map[string]int{"rev-parse": 1, "ls-files": 1, "diff-files": 1, "show HEAD:docs/a.md": 3}
 	for k, n := range want {
 		if g.n[k] != n {
 			t.Errorf("%s: %d calls, want %d (all: %v)", k, g.n[k], n, g.n)
@@ -191,15 +197,70 @@ func TestMainPathAskedOnce(t *testing.T) {
 	if len(got) != 2 || got[0] != "/main" || got[1] != "/main" {
 		t.Fatalf("live paths = %v", got)
 	}
-	if g.n["rev-parse"] != 1 {
-		t.Errorf("git-common-dir asked %d times, want 1", g.n["rev-parse"])
+	// two questions, once: where the common dir is, and whether the folder above it is a checkout
+	if g.n["rev-parse"] != 2 {
+		t.Errorf("git asked %d times for the main checkout, want 2", g.n["rev-parse"])
 	}
 	// without a memo every call asks, as before
 	g2 := &countGit{n: map[string]int{}}
 	plain := real{h: hc.Client{}, runner: func(string) gitrepo.Runner { return g2 }, live: s.live}
 	plain.Live("", "/r")
 	plain.Live("", "/r")
-	if g2.n["rev-parse"] != 2 {
-		t.Errorf("no memo: %d calls, want 2", g2.n["rev-parse"])
+	if g2.n["rev-parse"] != 4 {
+		t.Errorf("no memo: %d calls, want 4", g2.n["rev-parse"])
+	}
+}
+
+// mainGit answers the two questions about a worktree's main checkout.
+type mainGit struct {
+	common string // what --git-common-dir prints
+	top    any    // --show-toplevel asked in the folder above it: a string, or an error
+	asked  int
+}
+
+func (g *mainGit) Git(dir string, args ...string) ([]byte, error) {
+	g.asked++
+	switch strings.Join(args, " ") {
+	case "rev-parse --path-format=absolute --git-common-dir":
+		return []byte(g.common + "\n"), nil
+	case "rev-parse --show-toplevel":
+		if err, ok := g.top.(error); ok {
+			return nil, err
+		}
+		return []byte(g.top.(string) + "\n"), nil
+	}
+	return nil, errors.New("fake git: " + strings.Join(args, " "))
+}
+
+func (*mainGit) Read(string) ([]byte, error) { return nil, errors.New("no") }
+
+// The main checkout of a worktree is the folder above the common .git only where that folder is a checkout. A
+// repo kept as a bare .git with its worktrees beside it has none: each worktree stands for itself, else the
+// repo read "by the main checkout" would be refused for every one of them.
+func TestMainIsACheckoutOrTheWorktreeItself(t *testing.T) {
+	now := time.Unix(1000, 0)
+	bare := &hc.ExecError{Args: []string{"rev-parse"}, Err: errors.New("exit status 128"), Stderr: "fatal: this operation must be run in a work tree\n"}
+	away := &hc.ExecError{Args: []string{"exec"}, Err: errors.New("hc exec: timed out after 30s"), Timeout: true}
+	for name, tc := range map[string]struct {
+		g    *mainGit
+		want string
+		kept bool
+	}{
+		"a main checkout":               {&mainGit{common: "/proj/.git", top: "/proj"}, "/proj", true},
+		"spelled another way":           {&mainGit{common: `C:\Proj\.git`, top: "c:/proj"}, "C:/Proj", true},
+		"a bare .git, worktrees beside": {&mainGit{common: "/proj/.git", top: bare}, "/proj/wt", true},
+		"the folder is inside another":  {&mainGit{common: "/proj/.git", top: "/"}, "/proj/wt", true},
+		"git not reached":               {&mainGit{common: "/proj/.git", top: away}, "/proj/wt", false},
+	} {
+		s := real{h: hc.Client{}, runner: func(string) gitrepo.Runner { return tc.g }, memo: newMemo(func() time.Time { return now })}
+		r := s.repo("", "/proj/wt")
+		if got := s.main("", r); got != tc.want {
+			t.Errorf("%s: main = %q, want %q", name, got, tc.want)
+		}
+		n := tc.g.asked
+		s.main("", r)
+		if kept := tc.g.asked == n; kept != tc.kept {
+			t.Errorf("%s: answer kept = %v, want %v", name, kept, tc.kept)
+		}
 	}
 }

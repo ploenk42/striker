@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"path"
 	"regexp"
 	"sort"
@@ -30,27 +31,55 @@ type Request struct {
 	Change string `json:"change,omitempty"`
 	To     string `json:"to,omitempty"`
 	Text   string `json:"text,omitempty"`
+
+	// bad names the first field that holds something else than text (a list, an object, true); "" if none.
+	// Such a request is refused with that as the reason.
+	bad string
 }
 
-// UnmarshalJSON accepts a task id written as a number (5, 2.3) as well.
+// UnmarshalJSON reads a request as an agent wrote it by hand. An id or a task
+// written as a number (7, 2.3) is that text. A field that holds something
+// else than text does not lose the request: it is kept, with the field's name
+// in bad, so that it is refused with a reason instead of being left out
+// without a word (only a request whose id cannot be read has nobody to tell).
+// Field names count in any case, as they do for encoding/json.
 func (r *Request) UnmarshalJSON(b []byte) error {
-	type plain Request
-	var v struct {
-		plain
-		Task json.RawMessage `json:"task"`
-	}
-	if err := json.Unmarshal(b, &v); err != nil {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(b, &m); err != nil {
 		return err
 	}
-	*r = Request(v.plain)
-	r.Task = ""
-	if len(v.Task) > 0 {
+	if m == nil {
+		return fmt.Errorf("a request is an object, not null")
+	}
+	low := make(map[string]json.RawMessage, len(m))
+	for k, v := range m {
+		if _, exact := m[strings.ToLower(k)]; exact && k != strings.ToLower(k) {
+			continue // "id" beside "ID": the name as the brief writes it wins
+		}
+		low[strings.ToLower(k)] = v
+	}
+	*r = Request{}
+	for _, f := range []struct {
+		name   string
+		to     *string
+		number bool
+	}{
+		{"id", &r.ID, true}, {"do", &r.Do, false}, {"role", &r.Role, false}, {"task", &r.Task, true},
+		{"change", &r.Change, false}, {"to", &r.To, false}, {"text", &r.Text, false},
+	} {
+		raw, ok := low[f.name]
+		if !ok || string(bytes.TrimSpace(raw)) == "null" {
+			continue
+		}
 		var s string
 		var n json.Number
-		if json.Unmarshal(v.Task, &s) == nil {
-			r.Task = s
-		} else if json.Unmarshal(v.Task, &n) == nil {
-			r.Task = n.String()
+		switch {
+		case json.Unmarshal(raw, &s) == nil:
+			*f.to = s
+		case f.number && json.Unmarshal(raw, &n) == nil:
+			*f.to = n.String()
+		case r.bad == "":
+			r.bad = f.name
 		}
 	}
 	return nil
@@ -229,10 +258,13 @@ const baselineText = "error älter als ein Tag, als das Relay zum ersten Mal all
 // machine, before its requests are first handled, every request in a file older than a day that the ledger does
 // not know is recorded as not carried out. From then on a file counts however old it is.
 //
-// It returns the machines whose requests may be handled: those marked in the ledger. A machine that does not
-// answer now is not among them; its requests wait for a later tick. The error is a failed ledger save.
-func Baseline(c hc.Client, f fleet.Fleet, l *Ledger, now time.Time) (map[string]bool, error) {
-	ready := map[string]bool{}
+// It returns the machines whose requests may be handled, those marked in the ledger, and for every other machine
+// why its requests still wait (held): it does not answer now, or one of its old files could not be fetched. A
+// file that hc reached and could not read as text (no file any more, no text, no permission) does not hold the
+// machine: the relay cannot read its requests either, now or in a later tick, and one such file would keep every
+// request of the machine waiting for good. It is named with logf. The error is a failed ledger save.
+func Baseline(c hc.Client, f fleet.Fleet, l *Ledger, now time.Time, logf func(string, ...any)) (ready map[string]bool, held map[string]string, err error) {
+	ready, held = map[string]bool{}, map[string]string{}
 	for _, m := range relayedMachines(f) {
 		if l.Has(baselineKey + m) {
 			ready[m] = true
@@ -240,14 +272,17 @@ func Baseline(c hc.Client, f fleet.Fleet, l *Ledger, now time.Time) (map[string]
 		}
 		dir, ok := f.StatusDir[m]
 		if !ok {
+			held[m] = "fleet.json hat kein status_dir für " + m
 			continue
 		}
 		out, err := c.R.Run("exec", "--on", m, "find", dir, "-maxdepth", "1", "-type", "f", "-name", "*.json",
 			"-size", "-1024k", "-mmin", "+1440", "-printf", `%f\n`)
 		if err != nil {
+			held[m] = fmt.Sprintf("alte Statusdateien nicht auflistbar: %v", err)
 			continue
 		}
-		read := true
+		var found []Entry // by key, put only once every file was looked at
+		var keys []string
 		for _, n := range strings.Split(string(out), "\n") {
 			n = strings.TrimSpace(n)
 			if !strings.HasSuffix(n, ".json") || strings.ContainsAny(n, `/\`) {
@@ -255,26 +290,37 @@ func Baseline(c hc.Client, f fleet.Fleet, l *Ledger, now time.Time) (map[string]
 			}
 			b, err := c.ReadFile(m, dir+"/"+n)
 			if err != nil {
-				read = false
+				switch hc.ErrorKind(err) {
+				case "not_found", "not_text", "io":
+					// hc's word about the file itself
+					if logf != nil {
+						logf("relay: %s: alte Statusdatei %s nicht lesbar, ihre Anfragen bleiben unvermerkt: %v", m, n, err)
+					}
+					continue
+				}
+				held[m] = fmt.Sprintf("alte Statusdatei %s nicht geholt: %v", n, err)
 				break
 			}
 			file := File{Machine: m, Path: dir + "/" + n}
 			for _, r := range parseRequests(b) {
 				if r.ID != "" && !l.Has(file.Key(r.ID)) {
-					l.Put(file.Key(r.ID), Entry{At: now, Outcome: baselineText})
+					keys, found = append(keys, file.Key(r.ID)), append(found, Entry{At: now, Outcome: baselineText})
 				}
 			}
 		}
-		if !read {
+		if held[m] != "" {
 			continue
+		}
+		for i, k := range keys {
+			l.Put(k, found[i])
 		}
 		l.Put(baselineKey+m, Entry{At: now, Outcome: "baseline"})
 		if err := l.Save(); err != nil {
-			return ready, err
+			return ready, held, err
 		}
 		ready[m] = true
 	}
-	return ready, nil
+	return ready, held, nil
 }
 
 // parseRequests reads "requests" of a status file body; an entry that is no
@@ -363,6 +409,9 @@ func checkFile(f fleet.Fleet, fl File) string {
 func checkRequest(fl File, r Request) string {
 	if badID(r.ID) {
 		return "ungültige id " + show(r.ID) + " (höchstens 100 Zeichen, kein |, kein Zeilenumbruch)"
+	}
+	if r.bad != "" {
+		return "das Feld " + r.bad + " ist kein Text"
 	}
 	lead := fl.Change == ""
 	switch r.Do {

@@ -204,6 +204,52 @@ func TestBadID(t *testing.T) {
 	}
 }
 
+// Agents write requests by hand. An id or a task written as a number is that text, and a field that holds
+// something else than text does not make the request vanish: it is refused with the field's name, so its writer
+// gets an answer. Only a request whose id cannot be read has nobody to tell.
+func TestRequestsWrittenByHand(t *testing.T) {
+	rs := parseRequests([]byte(`{"requests":[
+		{"id":7,"do":"dispatch","role":"implementer","task":2},
+		{"ID":"caps","Do":"send","TO":"implementer-2","Text":"x"},
+		{"id":"a","do":"dispatch","role":["implementer"],"task":"2"},
+		{"id":"b","do":"send","to":"implementer-2","text":{"body":"x"}},
+		{"id":"c","do":"send","to":"implementer-2","text":null},
+		{"id":{"n":1},"do":"send","to":"implementer-2","text":"x"},
+		{"id":2.5,"do":"send","to":true,"text":"x","task":false},
+		"no object", 5, null]}`))
+	want := []Request{
+		{ID: "7", Do: "dispatch", Role: "implementer", Task: "2"},
+		{ID: "caps", Do: "send", To: "implementer-2", Text: "x"},
+		{ID: "a", Do: "dispatch", Task: "2", bad: "role"},
+		{ID: "b", Do: "send", To: "implementer-2", bad: "text"},
+		{ID: "c", Do: "send", To: "implementer-2"},
+		{Do: "send", To: "implementer-2", Text: "x", bad: "id"},
+		{ID: "2.5", Do: "send", Text: "x", bad: "task"}, // the first field that is no text, in the order of the fields
+	}
+	if !reflect.DeepEqual(rs, want) {
+		t.Fatalf("got  %+v\nwant %+v", rs, want)
+	}
+	fl := coordFile
+	fl.Requests = rs
+	keep, drop := Filter(testFleet, nil, []File{fl})
+	if len(keep) != 2 || keep[0].Request.ID != "7" || keep[1].Request.ID != "caps" {
+		t.Fatalf("keep %+v", keep)
+	}
+	reasons := map[string]string{}
+	for _, d := range drop {
+		reasons[d.Request.ID] = d.Reason
+	}
+	wantReasons := map[string]string{
+		"a":   "das Feld role ist kein Text",
+		"b":   "das Feld text ist kein Text",
+		"c":   "send ohne text",
+		"2.5": "das Feld task ist kein Text",
+	}
+	if !reflect.DeepEqual(reasons, wantReasons) {
+		t.Fatalf("reasons %q\nwant    %q", reasons, wantReasons)
+	}
+}
+
 func TestFileName(t *testing.T) {
 	for _, tc := range []struct{ name, repo, change string }{
 		{"alpha.json", "alpha", ""},

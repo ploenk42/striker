@@ -247,10 +247,49 @@ Files: `lcars/` (`striker.js`, `bridge.js`, `main.js`, `space.js`, `addr.js`, `b
 2. After the changes: `node lcars/bridge.check.mjs` prints `ok`; the TypeScript check shows no unknown name (six
    new "property on unknown" lines from `shared()`); `herdr-app check` with its output captured says
    `check passed`.
-3. What only the running app shows is Task 9: that the sidebar, the tab bar and the status row still follow
+3. What only the running app shows is Task 10: that the sidebar, the tab bar and the status row still follow
    Herdr's state at once without their 15 s timer, and that the frame catches up after the window was hidden.
 
-### Task 9: Check in the app after a Herdr restart, format the Go files left unformatted, validate
+### Task 9: Second review: what two independent reviewers found in tasks 6 to 8
+
+Tasks 6 to 8 changed a lot of code on one reader's word. Two reviewers who had not seen that work read the diff
+of those tasks (`8b16f71..76870ff`), one the Go side, one the mod, each with the brief to find what the changes
+broke or left half done, and to prove it with a run where they could. Their findings are listed here as in Task
+6; `design.md` ("What the second review changed") gives the reasons.
+
+The Go side:
+
+| # | Finding | What was done |
+| --- | --- | --- |
+| 9.1 | hc gives addresses out again, and the watch counted the turns an earlier agent at the address had delivered: a new agent's first result looked delivered and was waited on for ever | `lastTurn` counts only the agent's own life (from its newest start entry on, the same time of creation); while a watch waits for a new turn it asks once a minute whether the terminal still is the agent |
+| 9.2 | `Resume` kept the time the request was begun: the answer "cut short by serve's end" was given up at the first try that failed, a night later | the answer's hour starts when the answer is written |
+| 9.3 | a notice "waits for an input" that did not reach the coordinator was never sent again: agent and coordinator wait for each other | sent again with growing pauses, for a day; with no coordinator left the watch ends |
+| 9.4 | hc failing right after the coordinator was started and labelled was a refusal: the coordinator runs without its brief, and a second request for it is refused | `coord.BriefError`: the request counts as carried out and the brief is owed, as in 7.16 |
+| 9.5 | the relay loop and a watcher write the same ledger entry, each from a copy it read before hc calls that take seconds: the later one undid the other's fields (a result told twice) | `Ledger.Update`: each changes its own fields under the lock |
+| 9.6 | `Baseline`: one old status file that cannot be read keeps every request of the machine waiting for good, and nothing says so | a file hc reached and could not read is named in the log and skipped; why a machine waits is logged (once an hour, `Relay.say`) |
+| 9.7 | hc lists none of the terminals of a machine it has no line to (hc's schema says so: `ListResult`, `MachineView.state`). The empty list was taken for "none runs": answers dropped, watches closed, a dispatch refused for "no coordinator" or counted too low, a second lead or coordinator started | `hc.Cut`, `ListLabelOn`, `hc.CutError`: for such a machine "none" is no answer and is asked again; "no such terminal" counts only from an hc that names the machine connected (`gone`); an answer waits a day for a machine without a line |
+| 9.8 | `awayteam.sh`, as root: the second pass that sets the ACLs for new files runs over a list of folders made beforehand, and follows a link put in a folder's place meanwhile | one walk sets both (`setfacl -R -P` with the `d:` entries) |
+| 9.9 | only three hc calls of a dispatch left a request open when hc failed; the others used up the id | every call before the start does (`hc.Unreached`: no line, or a timeout), also for `start-coordinator` and `send`; a request stays open ten minutes at most (`retryFor`), then the fault is answered |
+| 9.10 | a repo kept as a bare `.git` with its worktrees beside it: the folder above `.git` was taken for the main checkout, and every read "by the main checkout" was refused | the folder counts only if it is a checkout; else the worktree stands for itself |
+| 9.11 | the tracked check of `/doc` took the name as a pattern (`*.md` and `:(top)x.md` pass once they match anything) and looked at the index only (a working file replaced by a link passed) | `--literal-pathspecs` and the listed name compared; the working tree's type from `git diff-files --raw` |
+| 9.12 | a request whose `id` is a number vanished without an answer | `id` is read like `task`; a field that is no text keeps the request, which is refused with the field's name |
+| 9.13 | a failed call's error text takes the first line of stderr whole | cut at 300 characters |
+| 9.14 | `quoted` missed a `[Striker]` behind a no-break space, a list mark or emphasis | every line that holds it is quoted |
+| 9.15 | three tests could not fail for what they name: `TestReadSkipsDeltas` saw only the file-by-file reads, nothing tested that a tick sends what is owed and that `Run` resumes, `TestConsoleHost` had no case with a console host | the batch's list of files is checked; a tick and `Run` are run against a ledger with an owed answer, an owed brief and a pending request; a child under `conhost.exe --headless` sees its host and ends with it |
+
+Files: `striker/internal/hc/hc.go`, `relay/` (`act.go`, `watch.go`, `requests.go`, `relay.go`, `ledger.go`),
+`coord/coord.go`, `lead/lead.go`, `bridge/bridge.go`, `striker/setup/awayteam.sh`, the docs pages on the relay, the
+CLI, the labels, the status file and security; tests beside the Go files (new `bridge/realgit_test.go`).
+
+1. A test for each row first, built on the reviewers' reproductions. For 9.10 and 9.11 the tests run real git (a
+   bare repo with a worktree; names that are patterns; a file swapped for a link under both settings of
+   `core.symlinks`).
+2. 9.7 rests on hc's own description of its API (`hc schema`), not on a machine that was cut off: no machine
+   was disconnected to look. What hc answers to `hc get` for a terminal of such a machine is not known; the
+   code takes neither answer for "gone".
+3. Not run here, as in Task 7: `awayteam.sh`.
+
+### Task 10: Check in the app after a Herdr restart, format the Go files left unformatted, validate
 
 1. `gofmt -w` for `internal/hc/hc.go`, `internal/relay/act_test.go`, `internal/status/status_test.go` (unformatted
    since before this change).

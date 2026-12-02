@@ -55,6 +55,32 @@ type Ledger struct {
 	Entries map[string]Entry
 
 	mu sync.Mutex
+	// tries: when a request that is still open first could not be begun (Act, notNow). Not saved: after a
+	// restart of serve the time starts anew.
+	tries map[string]time.Time
+}
+
+// firstTry is when the request at key first could not be begun; the first
+// call for a key notes that as now.
+func (l *Ledger) firstTry(key string) time.Time {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	t, ok := l.tries[key]
+	if !ok {
+		if l.tries == nil {
+			l.tries = map[string]time.Time{}
+		}
+		t = time.Now()
+		l.tries[key] = t
+	}
+	return t
+}
+
+// tried forgets firstTry of key: the request has its outcome.
+func (l *Ledger) tried(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.tries, key)
 }
 
 // LoadLedger reads the ledger at path; a missing file is an empty ledger,
@@ -97,6 +123,23 @@ func (l *Ledger) Put(key string, e Entry) {
 		l.Entries = map[string]Entry{}
 	}
 	l.Entries[key] = e
+}
+
+// Update changes the entry at key under the ledger's lock: fn gets the entry
+// as it is now. The relay loop and the watchers both change entries, each its
+// own fields, and each after hc calls that take seconds; a Get, the calls and
+// then a Put of the whole entry would write back what the other changed in
+// between. false: there is no such entry.
+func (l *Ledger) Update(key string, fn func(*Entry)) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	e, ok := l.Entries[key]
+	if !ok {
+		return false
+	}
+	fn(&e)
+	l.Entries[key] = e
+	return true
 }
 
 // Drop takes an entry out again (a request that could not even be begun and

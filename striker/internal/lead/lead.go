@@ -88,7 +88,12 @@ func Start(c hc.Client, run func(args ...string) ([]byte, error), f fleet.Fleet,
 		return "", err
 	}
 
-	existing, err := c.ListLabel("striker.lead", repo)
+	existing, machines, err := c.Labelled("striker.lead", repo)
+	if err == nil && len(existing) == 0 && r.Machine != "" && hc.Cut(machines, r.Machine) {
+		// hc lists none of the terminals of a machine it has no line to: "none" would be a guess, and a
+		// second lead in the same checkout the result
+		err = &hc.CutError{Machine: r.Machine}
+	}
 	if err != nil {
 		return "", fmt.Errorf("kann nicht prüfen, ob %s schon einen Lead hat: %w", repo, err)
 	}

@@ -46,10 +46,11 @@ if id -nG "$AGENT" | tr ' ' '\n' | grep -qx sudo; then gpasswd -d "$AGENT" sudo;
 
 # the repos (and the worktrees named like repos): rwX for awayteam and for the owner, now and for new files, so
 # each can work on what the other made (the owner's git pull writes into folders an agent's commit created);
-# owners stay. -P: no link is followed, neither the folder itself nor one inside it.
+# owners stay. -P: no link is followed, neither the folder itself nor one inside it. The entries for new files
+# (d:) go in the same walk: setfacl sets them on the folders it meets and leaves them out for files. A second
+# pass over a list of folders made beforehand would follow a link an agent put in a folder's place meanwhile.
 for repo in "${REPOS[@]}"; do
-  setfacl -R -P -m "u:$AGENT:rwX" -m "u:$OWNER:rwX" "$repo"
-  find -P "$repo" -type d -exec setfacl -m "d:u:$AGENT:rwX" -m "d:u:$OWNER:rwX" {} +
+  setfacl -R -P -m "u:$AGENT:rwX,d:u:$AGENT:rwX,u:$OWNER:rwX,d:u:$OWNER:rwX" "$repo"
   echo "acl $repo"
 done
 # New worktrees are made next to the repos (<repo>-<change>), so the agents may add entries to the parent

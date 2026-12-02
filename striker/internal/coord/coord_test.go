@@ -234,6 +234,61 @@ func TestStartCoordinatorRefusesDuplicate(t *testing.T) {
 	if _, err := Start(hc.Client{R: f}, func(a ...string) ([]byte, error) { ran = true; return nil, nil }, testFleet, "alpha", "omega", ""); err == nil || ran {
 		t.Fatalf("ls error: err=%v ran=%v", err, ran)
 	}
+	// hc has no line to the repo's machine: it lists none of its terminals, which is no word that none runs
+	for _, state := range []string{"connecting", "unreachable", "needs_login"} {
+		f.out["ls --label striker.coordinator=omega --json"] = `{"terminals":[],"machines":[{"name":"remote1","state":"` + state + `"}]}`
+		_, err := Start(hc.Client{R: f}, func(a ...string) ([]byte, error) { ran = true; return nil, nil }, testFleet, "alpha", "omega", "")
+		var cut *hc.CutError
+		if !errors.As(err, &cut) || cut.Machine != "remote1" || ran || !hc.Unreached(err) || !strings.Contains(err.Error(), "kann nicht prüfen") {
+			t.Fatalf("%s: err=%v ran=%v", state, err, ran)
+		}
+	}
+	if n := f.called(git); len(n) != 0 {
+		t.Fatalf("git asked before the check was done: %q", n)
+	}
+}
+
+// What fails after the coordinator was started and labelled leaves it without its brief, nothing more: Start
+// says so with a BriefError and the address, and Brief sends the brief later.
+func TestStartCoordinatorBriefOwed(t *testing.T) {
+	run := func(a ...string) ([]byte, error) { return []byte(`{"terminal":"m/t9"}`), nil }
+	down := &hc.ExecError{Args: []string{"get", "m/t9"}, Err: errors.New("exit status 1"), Stderr: `{"error":{"kind":"unavailable","message":"x"}}`}
+	for name, tc := range map[string]struct {
+		set   func(f *fakeHC)
+		brief func(t *testing.T) string
+	}{
+		"hc get fails": {func(f *fakeHC) { f.out["get m/t9 --json"] = down }, briefFile},
+		"the brief not taken": {func(f *fakeHC) {
+			f.out["send m/t9 alpha|omega|/var/striker/alpha--omega.json"] = errors.New("terminal is blocked")
+		}, briefFile},
+		"no brief file": {func(f *fakeHC) {}, func(t *testing.T) string { return filepath.Join(t.TempDir(), "none.md") }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := baseHC("worktree /srv/alpha\nbranch refs/heads/main\n")
+			tc.set(f)
+			addr, err := Start(hc.Client{R: f}, run, testFleet, "alpha", "omega", tc.brief(t))
+			var owed *BriefError
+			if !errors.As(err, &owed) || addr != "m/t9" || owed.Address != "m/t9" || !strings.Contains(err.Error(), "m/t9") {
+				t.Fatalf("addr=%q err=%v", addr, err)
+			}
+			if got := f.called("label m/t9 "); len(got) != 2 {
+				t.Fatalf("labels %q", got)
+			}
+			// later, with hc back: the same brief
+			f.out["get m/t9 --json"] = `{"address":"m/t9","status":{"state":"idle"}}`
+			f.out["send m/t9 alpha|omega|/var/striker/alpha--omega.json"] = ""
+			if err := Brief(hc.Client{R: f}, testFleet, "alpha", "omega", "m/t9", briefFile(t)); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	// a failure before the start is none of that: nothing runs
+	f := baseHC("worktree /srv/alpha\nbranch refs/heads/main\n")
+	addr, err := Start(hc.Client{R: f}, func(a ...string) ([]byte, error) { return nil, errors.New("herdr-app: no window") }, testFleet, "alpha", "omega", briefFile(t))
+	var owed *BriefError
+	if err == nil || errors.As(err, &owed) || addr != "" {
+		t.Fatalf("a failed start: addr=%q err=%v", addr, err)
+	}
 }
 
 func TestStartCoordinatorSameChangeOtherRepo(t *testing.T) {

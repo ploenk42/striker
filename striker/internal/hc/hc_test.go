@@ -45,6 +45,84 @@ func TestListLabelArgs(t *testing.T) {
 	}
 }
 
+// hc lists the terminals of this machine and of each connected machine; of a machine it has no line to it
+// lists none and names the machine with its state (hc schema: ListResult, MachineView). Whoever acts on "none
+// runs there" has to know the difference.
+func TestListLabelOnTellsACutMachine(t *testing.T) {
+	const ls = `{"hidden_finished":0,"machines":[{"name":"remote1","state":"%s"},{"name":"kirk","state":"connected"}],"terminals":[{"address":"t1"},{"address":"kirk/t4"}%s]}`
+	for _, tc := range []struct {
+		state, more string
+		n           int
+		cut         bool
+	}{
+		{"connected", `,{"address":"remote1/t2"},{"address":"remote1/t3"}`, 2, false},
+		{"connected", "", 0, false},
+		{"connecting", "", 0, true},
+		{"needs_login", "", 0, true},
+		{"unreachable", "", 0, true},
+	} {
+		f := &fake{out: fmt.Sprintf(ls, tc.state, tc.more)}
+		ts, cut, err := Client{R: f}.ListLabelOn("remote1", "striker.lead", "alpha")
+		if err != nil || len(ts) != tc.n || cut != tc.cut {
+			t.Errorf("%s: %d terminals, cut %v, %v", tc.state, len(ts), cut, err)
+		}
+		for _, x := range ts {
+			if !strings.HasPrefix(x.Address, "remote1/") {
+				t.Errorf("%s: a terminal of another machine: %s", tc.state, x.Address)
+			}
+		}
+		if !reflect.DeepEqual(f.args[0], []string{"ls", "--label", "striker.lead=alpha", "--json"}) {
+			t.Fatalf("args %v", f.args[0])
+		}
+	}
+	// a machine hc does not name (this computer, one taken out of hc, an hc that names none) is not cut
+	ms := []Machine{{Name: "remote1", State: "unreachable"}}
+	if Cut(ms, "kirk") || Cut(ms, "") || Cut(nil, "remote1") || !Cut(ms, "remote1") {
+		t.Error("Cut")
+	}
+	f := &fake{out: `{"machines":[{"name":"remote1","state":"connecting","host":"h","target":"x"}]}`}
+	got, err := Client{R: f}.Machines()
+	if err != nil || !reflect.DeepEqual(got, []Machine{{Name: "remote1", State: "connecting"}}) || !reflect.DeepEqual(f.args[0], []string{"machine", "ls", "--json"}) {
+		t.Fatalf("Machines: %+v %v %v", got, err, f.args)
+	}
+}
+
+// hc says what went wrong as one line of JSON on stderr. Its kind tells an answer about the terminal or file
+// (not_found) from no line to the machine (unavailable); a call that timed out is no answer either.
+func TestErrorKindAndUnreached(t *testing.T) {
+	hcErr := func(kind string) error {
+		return &ExecError{Args: []string{"get", "remote1/t2"}, Err: errors.New("exit status 3"),
+			Stderr: "Warning: Permanently added 'remote1' to the list of known hosts.\n" + `{"error":{"hint":"see hc ls","kind":"` + kind + `","message":"x"}}` + "\n"}
+	}
+	timeout := &ExecError{Args: []string{"exec"}, Err: errors.New("hc exec: timed out after 30s"), Timeout: true}
+	git := &ExecError{Args: []string{"exec", "--on", "remote1", "git"}, Err: errors.New("exit status 128"), Stderr: "fatal: not a git repository\n"}
+	for _, tc := range []struct {
+		err       error
+		kind      string
+		unreached bool
+	}{
+		{hcErr("not_found"), "not_found", false},
+		{hcErr("NOT_FOUND"), "not_found", false},
+		{hcErr("unavailable"), "unavailable", true},
+		{hcErr("machine_unknown"), "machine_unknown", false},
+		{fmt.Errorf("git worktree list: %w", hcErr("unavailable")), "unavailable", true},
+		{timeout, "", true},
+		{fmt.Errorf("Change 'rb' nicht gefunden: %w", timeout), "", true},
+		{git, "", false},
+		{&CutError{Machine: "remote1"}, "", true},
+		{fmt.Errorf("kann nicht prüfen: %w", &CutError{Machine: "remote1"}), "", true},
+		{errors.New("boom"), "", false},
+		{nil, "", false},
+	} {
+		if got := ErrorKind(tc.err); got != tc.kind {
+			t.Errorf("ErrorKind(%v) = %q, want %q", tc.err, got, tc.kind)
+		}
+		if got := Unreached(tc.err); got != tc.unreached {
+			t.Errorf("Unreached(%v) = %v", tc.err, got)
+		}
+	}
+}
+
 // Trimmed from real `hc get t1 --json` output.
 const getSample = `{"address":"t1","cwd":"/Users/you","labels":{"herdr.seen":"0","herdr.space":"sp5e038549d2da6239a315a146a2cb9545","herdr.tab":"tb12bff785b3e63d9afec54c5f37a01145","where":"gamma / 1"},"state":"live","status":null,"status_ms":null}`
 
@@ -185,6 +263,11 @@ func TestExecErrorShortensArguments(t *testing.T) {
 	}
 	if got := argLine([]string{"ls", "--json"}); got != "ls --json" {
 		t.Errorf("short call changed: %q", got)
+	}
+	// the reason is a line of stderr, which whoever wrote it made as long as they liked
+	noisy := &ExecError{Args: []string{"exec", "--on", "remote1", "cat", "/x"}, Err: errors.New("exit status 1"), Stderr: strings.Repeat("ö", 100000) + "\nmore"}
+	if got := noisy.Error(); len([]rune(got)) > 400 || !strings.HasSuffix(got, strings.Repeat("ö", 300)+"…") {
+		t.Errorf("the first line of stderr is not cut: %d characters", len([]rune(got)))
 	}
 }
 

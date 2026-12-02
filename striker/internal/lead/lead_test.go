@@ -271,6 +271,34 @@ func TestStartLeadListLabelErrorStops(t *testing.T) {
 	}
 }
 
+// hc lists none of the terminals of a machine it has no line to. "No lead listed" is then no word that none
+// runs: no second lead is started in the same checkout.
+func TestStartLeadWaitsForACutMachine(t *testing.T) {
+	for _, state := range []string{"connecting", "unreachable", "needs_login"} {
+		f := &fakeHC{lsOut: `{"terminals":[{"address":"t1"}],"machines":[{"name":"remote1","state":"` + state + `"}]}`}
+		// the listed terminal is this computer's and carries the label: an existing lead is still refused as one
+		ran := false
+		_, err := Start(hc.Client{R: f}, func(a ...string) ([]byte, error) { ran = true; return nil, nil }, testFleet, "beta", "")
+		if err == nil || ran || !strings.Contains(err.Error(), "t1") {
+			t.Fatalf("%s, a lead listed: err=%v ran=%v", state, err, ran)
+		}
+		f = &fakeHC{lsOut: `{"terminals":[],"machines":[{"name":"remote1","state":"` + state + `"}]}`}
+		_, err = Start(hc.Client{R: f}, func(a ...string) ([]byte, error) { ran = true; return nil, nil }, testFleet, "beta", "")
+		var cut *hc.CutError
+		if !errors.As(err, &cut) || cut.Machine != "remote1" || ran || !strings.Contains(err.Error(), "kann nicht prüfen, ob beta schon einen Lead hat") {
+			t.Fatalf("%s: err=%v ran=%v", state, err, ran)
+		}
+	}
+	// another machine's line does not matter, and a connected one is the normal case
+	f := &fakeHC{state: "idle", lsOut: `{"terminals":[],"machines":[{"name":"remote1","state":"connected"},{"name":"kirk","state":"unreachable"}]}`}
+	run := func(a ...string) ([]byte, error) { return []byte(`{"terminal":"m/t9"}`), nil }
+	brief := filepath.Join(t.TempDir(), "lead.md")
+	os.WriteFile(brief, []byte("{repo}\n"), 0o644)
+	if addr, err := Start(hc.Client{R: f}, run, testFleet, "beta", brief); err != nil || addr != "m/t9" {
+		t.Fatalf("connected: addr=%q err=%v", addr, err)
+	}
+}
+
 func TestStartLeadLabelErrorReported(t *testing.T) {
 	f := &fakeHC{state: "idle", labelErr: errors.New("label failed")}
 	run := func(a ...string) ([]byte, error) { return []byte(`{"terminal":"m/t9"}`), nil }

@@ -169,6 +169,7 @@ func TestStartCoordinatorBriefFollows(t *testing.T) {
 	}
 
 	// another terminal has the address now, or the coordinator is gone: no brief
+	f.out["machine ls --json"] = machinesUp
 	for name, get := range map[string]any{
 		"a shell":     `{"address":"remote1/t2b","labels":{},"status":{"state":"idle"}}`,
 		"another":     `{"address":"remote1/t2b","labels":{"striker.coordinator":"omega","striker.repo":"alpha"}}`,
@@ -180,6 +181,84 @@ func TestStartCoordinatorBriefFollows(t *testing.T) {
 		if err := Briefs(c, testFleet, briefs, l, nil); err != nil || len(f.sends()) != n || saved(t, l, key).Brief != "" {
 			t.Errorf("%s: %v, sends %q, entry %+v", name, err, f.sends()[n:], saved(t, l, key))
 		}
+	}
+
+	// "no terminal" from an hc that has no line to the machine says nothing: the brief stays owed
+	for name, machines := range map[string]any{"cut": machinesCut, "hc cannot say": lost("machine", "ls")} {
+		l.Put(key, Entry{At: time.Now(), Outcome: "started remote1/t2b", Address: "remote1/t2b", Brief: "rb"})
+		if err := l.Save(); err != nil {
+			t.Fatal(err)
+		}
+		f.out["get remote1/t2b --json"] = noTerminal("get", "remote1/t2b")
+		f.out["machine ls --json"] = machines
+		if err := Briefs(c, testFleet, briefs, l, nil); err != nil || saved(t, l, key).Brief != "rb" {
+			t.Errorf("%s: the brief was given up: %v %+v", name, err, saved(t, l, key))
+		}
+	}
+}
+
+// hc fails right after the coordinator was started and labelled (it cannot look at it, or the brief does not
+// get through). The coordinator runs, so a second request for it would be refused: the brief is owed and sent
+// with a later tick, and the lead is told that it runs.
+func TestStartCoordinatorBriefOwedWhenHCFailsAfterTheStart(t *testing.T) {
+	const idle = `{"address":"remote1/t2b","labels":{"striker.coordinator":"rb","striker.repo":"alpha"},"status":{"state":"idle"}}`
+	for name, tc := range map[string]struct {
+		fails  map[string]any
+		briefs int // tries to send the brief in all, the failed one of the start among them
+	}{
+		"hc get fails":           {map[string]any{"get remote1/t2b --json": lost("get", "remote1/t2b")}, 1},
+		"the brief is not taken": {map[string]any{"get remote1/t2b --json": idle, "send remote1/t2b Brief alpha rb": errors.New("terminal is blocked")}, 2},
+	} {
+		fails, want := tc.fails, tc.briefs
+		t.Run(name, func(t *testing.T) {
+			briefs := t.TempDir()
+			if err := os.WriteFile(filepath.Join(briefs, "coordinator.md"), []byte("Brief {repo} {change}\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			out := worktreeOut()
+			for k, v := range map[string]any{
+				"ls --label striker.coordinator=rb --json": `{"terminals":[]}`,
+				"label remote1/t2b striker.repo=alpha":     "",
+				"label remote1/t2b striker.coordinator=rb": "",
+				"wait remote1/t2b --timeout 90":            "",
+				"ls --label striker.lead=alpha --json":     `{"terminals":[{"address":"remote1/t1"}]}`,
+			} {
+				out[k] = v
+			}
+			for k, v := range fails {
+				out[k] = v
+			}
+			f := &fakeHC{out: out, prefixOK: "send remote1/t1 [Striker] Anfrage c-rb: Koordinator für rb läuft als remote1/t2b; die Einweisung kam noch nicht an"}
+			c := hc.Client{R: f}
+			l := newLedger(t)
+			h := &fakeHerdr{}
+			if err := Act(c, h.run, testFleet, briefs, l, leadFile, Request{ID: "c-rb", Do: "start-coordinator", Change: "rb"}); err != nil {
+				t.Fatal(err)
+			}
+			key := leadFile.Key("c-rb")
+			if e := saved(t, l, key); e.Outcome != "started remote1/t2b" || e.Address != "remote1/t2b" || e.Brief != "rb" || e.Answer != "" {
+				t.Fatalf("entry %+v (sends %q)", e, f.sends())
+			}
+			// hc works again: the brief goes out, once
+			f.mu.Lock()
+			f.out["get remote1/t2b --json"] = idle
+			f.out["send remote1/t2b Brief alpha rb"] = ""
+			f.mu.Unlock()
+			for i := 0; i < 2; i++ {
+				if err := Briefs(c, testFleet, briefs, l, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			n := 0
+			for _, s := range f.sends() {
+				if s == "send remote1/t2b Brief alpha rb" {
+					n++
+				}
+			}
+			if n != want || saved(t, l, key).Brief != "" || len(h.calls) != 1 {
+				t.Fatalf("%d tries to send the brief (want %d), entry %+v, herdr calls %d", n, want, saved(t, l, key), len(h.calls))
+			}
+		})
 	}
 }
 
@@ -379,6 +458,217 @@ func TestActTriesAgainWhenHCFails(t *testing.T) {
 	if err := Act(hc.Client{R: f}, (&fakeHerdr{}).run, testFleet, t.TempDir(), l, coordFile, r); err != nil || l.Has(coordFile.Key(r.ID)) {
 		t.Fatalf("recorded although hc failed: %v %+v", err, l.Snapshot())
 	}
+
+	// not for ever: a failure that stays for retryFor is recorded and answered like any other
+	l.mu.Lock()
+	l.tries[coordFile.Key(r.ID)] = time.Now().Add(-retryFor - time.Second)
+	l.mu.Unlock()
+	f.prefixOK = "send remote1/t2b [Striker] Anfrage 2.3-impl-1 abgelehnt: Task-Agents von rb nicht lesbar"
+	if err := Act(hc.Client{R: f}, (&fakeHerdr{}).run, testFleet, t.TempDir(), l, coordFile, r); err != nil {
+		t.Fatal(err)
+	}
+	if e := saved(t, l, coordFile.Key(r.ID)); !strings.HasPrefix(e.Outcome, "error Task-Agents von rb nicht lesbar") || len(f.sends()) != 1 || len(f.started()) != 0 {
+		t.Fatalf("after retryFor: %+v sends %q", e, f.sends())
+	}
+	if len(l.tries) != 0 {
+		t.Fatalf("the time of the first try is kept: %v", l.tries)
+	}
+}
+
+// hc lists none of the terminals of a machine it has no line to. "None runs" is then no answer: nothing is
+// refused, started twice or dropped; it is asked again.
+func TestNothingIsGoneWhileHCHasNoLineToTheMachine(t *testing.T) {
+	cutLs := func(state string) string {
+		return `{"terminals":[{"address":"kirk/t4"}],"machines":[{"name":"remote1","state":"` + state + `"},{"name":"kirk","state":"connected"}]}`
+	}
+	r := Request{ID: "2.3-impl-1", Do: "dispatch", Role: "implementer", Task: "2.3"}
+	for _, state := range []string{"connecting", "unreachable", "needs_login"} {
+		t.Run("dispatch "+state, func(t *testing.T) {
+			// no coordinator listed: not "kein laufender Koordinator"
+			out := dispatchOut()
+			out["ls --label striker.coordinator=rb --json"] = cutLs(state)
+			f := &fakeHC{out: out}
+			l := newLedger(t)
+			if err := Act(hc.Client{R: f}, (&fakeHerdr{}).run, testFleet, t.TempDir(), l, coordFile, r); err != nil || len(l.Snapshot()) != 0 || len(f.started()) != 0 {
+				t.Fatalf("coordinator: %v ledger %+v started %q", err, l.Snapshot(), f.started())
+			}
+			// no task agent listed: not "none runs, so one more may start"
+			out = dispatchOut()
+			out["ls --label striker.topic=rb --json"] = cutLs(state)
+			f = &fakeHC{out: out}
+			if err := Act(hc.Client{R: f}, (&fakeHerdr{}).run, testFleet, t.TempDir(), l, coordFile, r); err != nil || len(l.Snapshot()) != 0 || len(f.started()) != 0 {
+				t.Fatalf("agents: %v ledger %+v started %q", err, l.Snapshot(), f.started())
+			}
+		})
+	}
+
+	// an answer for a lead and one for a coordinator: kept until hc lists the machine's terminals again
+	for name, tc := range map[string]struct {
+		key, ls, back, send string
+	}{
+		"lead":        {leadFile.Key("a"), "ls --label striker.lead=alpha --json", `{"terminals":[{"address":"remote1/t1"}],"machines":[{"name":"remote1","state":"connected"}]}`, "send remote1/t1 [Striker] Anfrage a: x"},
+		"coordinator": {coordFile.Key("a"), "ls --label striker.coordinator=rb --json", coordLs, "send remote1/t2b [Striker] Anfrage a: x"},
+	} {
+		t.Run("answer for a "+name, func(t *testing.T) {
+			l := newLedger(t)
+			l.Put(tc.key, Entry{At: time.Now(), Outcome: "sent", Answer: "Anfrage a: x"})
+			if err := l.Save(); err != nil { // an answer that is kept is not written anew
+				t.Fatal(err)
+			}
+			f := &fakeHC{out: map[string]any{
+				tc.ls:                    cutLs("unreachable"),
+				"get remote1/t2b --json": `{"address":"remote1/t2b","labels":{"striker.coordinator":"rb","striker.repo":"alpha"}}`,
+				tc.send:                  "",
+			}}
+			c := hc.Client{R: f}
+			if err := Answer(c, l); err != nil || saved(t, l, tc.key).Answer == "" || len(f.sends()) != 0 {
+				t.Fatalf("dropped while the machine was cut: %v %+v", err, saved(t, l, tc.key))
+			}
+			f.out[tc.ls] = tc.back
+			if err := Answer(c, l); err != nil || saved(t, l, tc.key).Answer != "" || !reflect.DeepEqual(f.sends(), []string{tc.send}) {
+				t.Fatalf("not delivered afterwards: %v %+v %q", err, saved(t, l, tc.key), f.sends())
+			}
+
+			// A machine without a line is waited for longer than a requester that takes no message: after
+			// answerFor the answer is still there, after unreachableFor it is given up.
+			for age, kept := range map[time.Duration]bool{2 * answerFor: true, unreachableFor + time.Minute: false} {
+				l.Put(tc.key, Entry{At: time.Now().Add(-age), Outcome: "sent", Answer: "Anfrage a: x"})
+				if err := l.Save(); err != nil {
+					t.Fatal(err)
+				}
+				f.out[tc.ls] = cutLs("unreachable")
+				if err := Answer(c, l); err != nil || (saved(t, l, tc.key).Answer != "") != kept {
+					t.Fatalf("after %s without a line: kept=%v, want %v (%v)", age, saved(t, l, tc.key).Answer != "", kept, err)
+				}
+			}
+		})
+	}
+}
+
+// hc loses the machine while Striker looks, before anything is started: that is no answer to the request. It is
+// not recorded and not refused; the next tick carries it out.
+func TestActWaitsWhenHCLosesTheMachine(t *testing.T) {
+	dispatchReq := Request{ID: "2.3-impl-1", Do: "dispatch", Role: "implementer", Task: "2.3"}
+	ch := openspec.Change{Name: "rb", Branch: "rb", TasksPath: "openspec/changes/rb/tasks.md", PlanPath: "openspec/changes/rb/plan.md"}
+	runArgv := strings.Join(dispatch.RemoteCommandChange("implementer", "alpha", ch, openspec.Task{ID: "2.3", Title: "Do it", Body: "Say \"hi\" $x."}, "remote1", "awayteam", "/srv/alpha-rb", "remote1/t2b"), " ")
+	timeout := &hc.ExecError{Args: []string{"exec"}, Err: errors.New("hc exec: timed out after 30s"), Timeout: true}
+	for name, tc := range map[string]struct {
+		file File
+		r    Request
+		out  func() map[string]any
+	}{
+		"dispatch, the worktree list": {coordFile, dispatchReq, func() map[string]any {
+			out := dispatchOut()
+			out[as+"git -C /srv/alpha worktree list --porcelain"] = lost("exec")
+			return out
+		}},
+		"dispatch, the worktree list times out": {coordFile, dispatchReq, func() map[string]any {
+			out := dispatchOut()
+			out[as+"git -C /srv/alpha worktree list --porcelain"] = timeout
+			return out
+		}},
+		"dispatch, the change's files": {coordFile, dispatchReq, func() map[string]any {
+			out := dispatchOut()
+			out[as+"git -C /srv/alpha-rb ls-files --cached --others --exclude-standard -- openspec/changes/rb"] = lost("exec")
+			return out
+		}},
+		"dispatch, hc run has no line": {coordFile, dispatchReq, func() map[string]any {
+			out := dispatchOut()
+			out[runArgv] = lost("run")
+			return out
+		}},
+		"send, the look at the agent": {coordFile, Request{ID: "fix-1", Do: "send", To: "implementer-2.3", Text: "x"}, func() map[string]any {
+			return map[string]any{"get remote1/t2c --json": lost("get", "remote1/t2c")}
+		}},
+		"send, no terminal says an hc without a line": {coordFile, Request{ID: "fix-1", Do: "send", To: "implementer-2.3", Text: "x"}, func() map[string]any {
+			return map[string]any{"get remote1/t2c --json": noTerminal("get", "remote1/t2c"), "machine ls --json": machinesCut}
+		}},
+		"start-coordinator, the change's metadata": {leadFile, Request{ID: "c-rb", Do: "start-coordinator", Change: "rb"}, func() map[string]any {
+			out := worktreeOut()
+			out["ls --label striker.coordinator=rb --json"] = `{"terminals":[]}`
+			out[as+"cat /srv/alpha/openspec/changes/rb/.openspec.yaml"] = lost("exec")
+			out[as+"git -C /srv/alpha worktree list --porcelain"] = lost("exec")
+			return out
+		}},
+		"start-coordinator, the machine is cut": {leadFile, Request{ID: "c-rb", Do: "start-coordinator", Change: "rb"}, func() map[string]any {
+			out := worktreeOut()
+			out["ls --label striker.coordinator=rb --json"] = `{"terminals":[],"machines":[{"name":"remote1","state":"connecting"}]}`
+			return out
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &fakeHC{out: tc.out()}
+			h := &fakeHerdr{}
+			l := newLedger(t)
+			l.Put(coordFile.Key("2.3-impl-0"), Entry{Outcome: "started remote1/t2c", Address: "remote1/t2c", Name: "implementer-2.3", Watch: true, Delivered: true, Created: 1796100000000})
+			if err := Act(hc.Client{R: f}, h.run, testFleet, t.TempDir(), l, tc.file, tc.r); err != nil {
+				t.Fatal(err)
+			}
+			if l.Has(tc.file.Key(tc.r.ID)) || len(f.sends()) != 0 || len(h.calls) != 0 {
+				t.Fatalf("recorded %+v, sent %q, herdr %q", l.Snapshot(), f.sends(), h.calls)
+			}
+		})
+	}
+
+	// hc run that timed out says nothing of the kind: the agent may be starting. That is an outcome.
+	out := dispatchOut()
+	out[runArgv] = &hc.ExecError{Args: []string{"run"}, Err: errors.New("hc run: timed out after 30s"), Timeout: true}
+	f := &fakeHC{out: out, prefixOK: "send remote1/t2b [Striker] Anfrage 2.3-impl-1 abgelehnt: hc run scheiterte"}
+	l := newLedger(t)
+	if err := Act(hc.Client{R: f}, (&fakeHerdr{}).run, testFleet, t.TempDir(), l, coordFile, dispatchReq); err != nil {
+		t.Fatal(err)
+	}
+	if e := saved(t, l, coordFile.Key(dispatchReq.ID)); !strings.HasPrefix(e.Outcome, "error hc run scheiterte") || len(f.sends()) != 1 {
+		t.Fatalf("a start that timed out: %+v sends %q", e, f.sends())
+	}
+}
+
+// A request that a serve before this one left pending is answered when this serve starts, perhaps a night
+// later. The time to deliver that answer starts then: one failed try must not be its end.
+func TestResumedAnswerOutlivesAFailedTry(t *testing.T) {
+	l := newLedger(t)
+	key := leadFile.Key("c-rb")
+	l.Put(key, Entry{At: time.Now().Add(-14 * time.Hour), Outcome: pending})
+	if err := Resume(l); err != nil {
+		t.Fatal(err)
+	}
+	if e := saved(t, l, key); e.Answer == "" || time.Since(e.At) > time.Minute {
+		t.Fatalf("after Resume: %+v", e)
+	}
+	f := &fakeHC{out: map[string]any{"ls --label striker.lead=alpha --json": lost("ls")}}
+	if err := Answer(hc.Client{R: f}, l); err != nil {
+		t.Fatal(err)
+	}
+	if e := saved(t, l, key); e.Answer == "" {
+		t.Fatalf("the answer was dropped after one failed try: %+v", e)
+	}
+}
+
+// The relay loop and a watcher write the same entry, each its own fields and each after hc calls that take
+// seconds. Neither may write back what it read before those calls.
+func TestAnswerKeepsWhatTheWatcherWrote(t *testing.T) {
+	l := newLedger(t)
+	key := coordFile.Key("2.3-impl-1")
+	l.Put(key, Entry{At: time.Now(), Outcome: "started remote1/t2c", Address: "remote1/t2c", Name: "implementer-2.3", Watch: true,
+		Answer: "Anfrage 2.3-impl-1: implementer-2.3 läuft als remote1/t2c."})
+	f := &fakeHC{out: map[string]any{
+		"ls --label striker.coordinator=rb --json": coordLs,
+		"get remote1/t2b --json":                   `{"address":"remote1/t2b","labels":{"striker.coordinator":"rb","striker.repo":"alpha"}}`,
+		"send remote1/t2b [Striker] Anfrage 2.3-impl-1: implementer-2.3 läuft als remote1/t2c.": func() (string, error) {
+			// while hc send is out, the watcher delivers the agent's result
+			l.Update(key, func(e *Entry) { e.Delivered, e.Turn = true, 1 })
+			return "", nil
+		},
+	}}
+	if err := Answer(hc.Client{R: f}, l); err != nil {
+		t.Fatal(err)
+	}
+	if e := saved(t, l, key); !e.Delivered || e.Turn != 1 || e.Answer != "" || open(e) {
+		t.Fatalf("the watcher's word was written over, the watch is open again: %+v", e)
+	}
+	if l.Update("no|such.json|key", func(e *Entry) { e.Watch = true }) || l.Has("no|such.json|key") {
+		t.Fatal("Update made an entry")
+	}
 }
 
 // A coordinator cannot start task agents without end.
@@ -408,13 +698,14 @@ func TestSendOnlyToTheSameAgent(t *testing.T) {
 		"another change":        `{"address":"remote1/t2c","labels":{"striker.task":"2.3","striker.role":"implementer","striker.topic":"omega","striker.repo":"alpha"}}`,
 		"another task":          `{"address":"remote1/t2c","labels":{"striker.task":"4","striker.role":"implementer","striker.topic":"rb","striker.repo":"alpha"}}`,
 		"made at another time":  `{"address":"remote1/t2c","created_ms":1796200000000,"labels":{"striker.task":"2.3","striker.role":"implementer","striker.topic":"rb","striker.repo":"alpha"}}`,
-		"hc cannot say (error)": lost("get", "remote1/t2c"),
+		"hc cannot say (error)": errors.New("hc get: no answer that says anything"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			l := newLedger(t)
 			l.Put("remote1|alpha--rb.json|2.3-impl-1", Entry{Outcome: "started remote1/t2c", Address: "remote1/t2c", Name: "implementer-2.3", Watch: true, Created: 1796100000000})
 			f := &fakeHC{out: map[string]any{
 				"get remote1/t2c --json":                   get,
+				"machine ls --json":                        machinesUp,
 				"ls --label striker.coordinator=rb --json": coordLs,
 				"get remote1/t2b --json":                   `{"address":"remote1/t2b","labels":{"striker.coordinator":"rb","striker.repo":"alpha"}}`,
 			}, prefixOK: "send remote1/t2b [Striker] Anfrage fix-1 abgelehnt: "}
