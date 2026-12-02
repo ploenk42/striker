@@ -225,7 +225,7 @@ failed `git rev-parse` until the app ends (now asked again after 30 s).
 | 8.19 | `mainCheckout` answers "no" when git cannot be asked, and the mode is decided once on that | null on failure; the next tick decides |
 | 8.20 | a poll that was given up on clears the guard of the poll that runs now | each poll clears only its own mark (`bridge.js`, `striker.js` twice) |
 | 8.21 | the sidebar keeps calling the person with counts from before `striker serve` stopped; crew names stay on addresses for ever | `STALE`, neutral and still; the crew is dropped after nine failed polls |
-| 8.22 | the board's columns are cut off when more repos than fit | the row scrolls sideways |
+| 8.22 | the board's columns are cut off when more repos than fit | taken back after the check in the app (task 10): a scrolling row lays its columns out at the width of their longest line, so one repo's long task filled the board and the other cards were out of sight. The columns share the width again |
 | 8.23 | a crew row of an agent without a pane reads `CLAUDE CODE · UNDEFINED` | the lines are built from the parts there are |
 | 8.24 | the reading area keeps its scroll position into another place's document | reset when the place changes |
 | 8.25 | `checkBottom` runs in a check run of the mod and can rewrite the person's layout | no layout write and no bottom check while `checking()` |

@@ -350,8 +350,9 @@ export function board(now) {
   const columns = !f
     ? div().flex_1().text_size(16).text_color(ROLE.neutral).child("SCANNING THE FLEET …")
     : all.length
-      // more repos than fit side by side (each column is at least 220 wide) scroll sideways
-      ? h_flex().id("striker-columns").w_full().flex_1().min_h(0).gap(12).overflow_x_scrollbar().children(all.map((v) => column(v, now)))
+      // the columns share the width. No sideways scroll: a scrolling row lays its columns out at the width of their
+      // longest line, and one repo's long task takes the whole board.
+      ? h_flex().id("striker-columns").w_full().flex_1().min_h(0).gap(12).children(all.map((v) => column(v, now)))
       : div().flex_1().text_size(16).text_color(ROLE.neutral).child("NO REPOS FROM STRIKER SERVE");
 
   return v_flex().id("striker-board").size_full().bg(ROLE.bg).gap(10).pt(4)
