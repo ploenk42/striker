@@ -111,7 +111,7 @@ A request whose `id` or `task` is written as a number SHALL count as that text. 
 - **THEN** the request is recorded as not carried out and nothing is started for it
 
 ### Requirement: A coordinator in front of a dialog gets its brief later
-When a coordinator that Striker started for a relayed lead does not get its brief at once (it is blocked or working, or hc fails between the start and the brief), the request SHALL count as carried out, the lead SHALL be told that the coordinator runs and what it waits for, and Striker SHALL send the brief once the coordinator is neither blocked nor working. A coordinator whose program has ended SHALL count as none: it is not reported as running, and a lead told that a brief would follow SHALL be told when it will not.
+When a coordinator that Striker started for a relayed lead does not get its brief at once (it is blocked or working, or hc fails between the start and the brief), the request SHALL count as carried out, the lead SHALL be told that the coordinator runs and what it waits for, and Striker SHALL send the brief once the coordinator is neither blocked nor working.
 
 #### Scenario: The folder's trust question
 - **WHEN** the coordinator's Claude shows the trust question of a new worktree
@@ -120,6 +120,9 @@ When a coordinator that Striker started for a relayed lead does not get its brie
 #### Scenario: hc fails right after the start
 - **WHEN** the coordinator was started and labelled and hc then cannot look at it
 - **THEN** the lead is told that the coordinator runs and that its brief follows, and a later tick sends the brief
+
+### Requirement: A coordinator that ended is none
+A coordinator whose program has ended SHALL count as none: it SHALL NOT be reported as running, no brief SHALL be owed to it, and a lead told that a brief would follow SHALL be told when it will not.
 
 #### Scenario: The coordinator ended right after the start
 - **WHEN** the coordinator's program ended right after it was started (hc answers for it as finished, finds no terminal, or refuses the brief as finished)

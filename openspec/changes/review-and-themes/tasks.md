@@ -9,4 +9,4 @@
 - [x] 7 Review findings: fleet, relay, setup scripts and installers
 - [x] 8 Review findings: the mod
 - [x] 9 Second review: what two independent reviewers found in tasks 6 to 8
-- [ ] 10 Check in the app after a Herdr restart, format the Go files left unformatted, validate
+- [x] 10 Check in the app after a Herdr restart, format the Go files left unformatted, validate
