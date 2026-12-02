@@ -45,7 +45,11 @@ The capabilities, each with its living spec:
 - [Bridge: repo overview](openspec/specs/bridge/repo-overview/spec.md): OVERVIEW, one level above a change's plan.
 - [Bridge: space mapping](openspec/specs/bridge/space-mapping/spec.md): which repo and worktree a space shows.
 - [Bridge: navigation](openspec/specs/bridge/navigation/spec.md): one way from the vision to the specs, the changes and their plans.
+- [LCARS: themes](openspec/specs/lcars/themes/spec.md): every colour of the frame from a theme; a further theme is one more file.
 - [Striker: overview endpoint](openspec/specs/striker/overview-endpoint/spec.md): what `striker serve` answers for OVERVIEW.
+- [Striker: relay](openspec/specs/striker/relay/spec.md): how the requests in status files are carried out and their answers delivered.
+- [Striker: repo reading](openspec/specs/striker/repo-reading/spec.md): how Striker reads a repo without running its programs or reading outside it.
+- [Striker: serve](openspec/specs/striker/serve/spec.md): whom `striker serve` answers, when it builds its reports, one relay per user.
 
 ## Bridge
 
