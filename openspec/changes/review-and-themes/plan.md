@@ -328,6 +328,35 @@ Files: `lcars/` (`bridge.js`, `blocks.js`, `space.js`, `overview.js`, `tree.js`,
 3. After the changes: both checks print `ok`; `herdr-app check` says `check passed`; the TypeScript check shows no
    unknown name in the mod's own files.
 
+A third reviewer, who had seen neither the first two reviews nor their fixes, read the diff of this task
+(`76870ff..591b39d`) with the same brief; mutations of the fixes were caught, except where listed. What was found:
+
+| # | Finding | What was done |
+| --- | --- | --- |
+| 9.31 | the tracked check of `/doc` let through a file below a folder replaced by a link (git reports such a file as gone, mode `000000`, which was let pass), and a link behind `--assume-unchanged` or `--skip-worktree` (git does not look at the working file then): `/doc` read outside the repo | `ls-files -v`: only the tags `H` and `M` pass; a file git sees as gone is refused. Real git, real links, both settings of `core.symlinks` |
+| 9.32 | a coordinator whose program ended right after the start (hc answers for it as `finished`, finds no terminal, or refuses the brief as `finished`) was reported to the lead as running with its brief to follow, and the brief was tried for a day | refused with the reason (`exited`, …); `hc.Info.State`, `hc.Client.Gone` (also `finished`); `Briefs` drops a brief that can no longer arrive and tells the lead, also after a day not ready. The same check in `lead.Start` |
+| 9.33 | requests with a numeric id stood unread in old status files under an older relay, unknown to its ledger and to its baseline: the first tick of this relay would carry them out, weeks late | the baseline mark carries a number (`!baseline2|`): a relay that finds none of its own makes the baseline once more and drops the older mark. None such stood in this fleet's files (read-only dry run before the restart) |
+| 9.34 | any error from `/repo` was kept a minute (before 9.17: ten seconds) | asked again after ten seconds, except "no repo here" |
+| 9.35 | a worktree inside another checkout that git could not name at the first ask was never arrived at: the poll judged the folder it had noted by what git said later | the poll notes the top it showed; another place is judged against that |
+| 9.36 | a board entry with an absolute path in such a worktree was made relative to the outer checkout | git is asked about the space's folder first when it was not yet; the jump follows its answer, else the terminal |
+| 9.37 | the tree with two archived changes of one name and none open labelled the newest one's lane with the older one's count | with none open the newest archive stands for the name, in whatever order the plans come |
+| 9.38 | an answer that waited out a cut of the requester's machine was given up at the first try after the line came back that found the requester in front of a dialog | the hour counts from when hc last did not reach the machine (`Entry.Unreached`) |
+| 9.39 | `retryFor` ran while a request was not tried at all (its machine away, no file of it read) | six tries at least as well (`retryTries`) |
+| 9.40 | the board's SCANNING never lapsed when the ask it waited for got no answer | after 30 s what is kept is shown, with STALE |
+| 9.41 | the notice about a turn that does not begin learned that the coordinator was gone and the watch went on | the watch ends, as for a blocked agent (9.3) |
+| 9.42 | half of `TestResumedAnswerOutlivesAFailedTry` could not fail: it used a cut machine, which waits a day anyway | the lead is listed and takes no message |
+
+Files: `striker/internal/` (`hc/hc.go`, `relay/act.go`, `relay/watch.go`, `relay/requests.go`, `relay/ledger.go`,
+`coord/coord.go`, `lead/lead.go`, `bridge/bridge.go`) with their tests; `lcars/` (`bridge.js`, `tree.js`,
+`striker.js`, `bridge.check.mjs`, `bridge.sim.mjs`); the docs pages on the relay and security.
+
+1. The reviewer's reproductions as tests: Go tests beside the files (real git for 9.31), the scenarios
+   `repo-error`, `nested-silent`, `board-absolute` and the hang in `fleet` in `bridge.sim.mjs`, the two archives in
+   `bridge.check.mjs`. Run against the mod as it was before, the four scenarios fail, each for its finding.
+2. All Go tests, ten times for the relay, hc and coord; `go vet` for Linux, macOS and Windows; gofmt; both mod
+   checks, `herdr-app check`, the TypeScript check.
+3. `striker serve` rebuilt from this branch and restarted; it made the baseline anew (`!baseline2|<machine>`).
+
 ### Task 10: Check in the app after a Herdr restart, format the Go files left unformatted, validate
 
 1. `gofmt -w` for `internal/hc/hc.go`, `internal/relay/act_test.go`, `internal/status/status_test.go` (unformatted
@@ -335,3 +364,8 @@ Files: `lcars/` (`bridge.js`, `blocks.js`, `space.js`, `overview.js`, `tree.js`,
 2. `openspec validate review-and-themes --strict`.
 3. After the person restarted Herdr on this branch: screenshots of the frame, the board, OVERVIEW, SPEC and PLAN,
    compared with those of bridge-navigation; `herdr-app status` shows no error.
+
+Done so: `herdr-app status` without error; the person checked the Bridge's views. The board had lost its cards:
+the sideways scroll of 8.22 laid the columns out at the width of their longest line. Taken back (8.22), and after
+one more restart the person found the board right. `openspec validate` warned of a requirement over 500
+characters; the part on an ended coordinator is a requirement of its own now.

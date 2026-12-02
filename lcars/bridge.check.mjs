@@ -1080,6 +1080,15 @@ assert.deepEqual(kinds(diffBlocks(undefined, "x", undefined)), ["same:x"]);
     nodes: [{ id: "c:9", col: 6, lane: 1, kind: "commit", state: "done", plan: "y" }], edges: [] },
   { width: 1200, height: 200, plans: [{ topic: "y", state: "done", archived: "2026-01-01", tasks: [{ state: "done" }] }], topic: "y" });
   assert.equal(one.labels.find((l) => l.y === y(1) - LABEL_H / 2)?.text, "Y 1/1 · THIS PLAN");
+  // two archived changes of a name and no open one: the newest archive stands for the name, its past lane too
+  const two = [{ topic: "x", state: "done", archived: "2026-10-01", tasks: [{ state: "done" }, { state: "done" }, { state: "done" }] },
+    { topic: "x", state: "done", archived: "2025-01-01", tasks: [{ state: "done" }] }];
+  for (const order of [two, [...two].reverse()]) {
+    const t = treeLayout({ cols: 5, now: 4, lanes: [{ index: 0 }, { index: 1, plan: "x", label: "X" }],
+      nodes: [{ id: "c:1", col: 2, lane: 1, kind: "commit", state: "done", plan: "x" }, { id: "m:x", col: 3, lane: 0, kind: "merge", plan: "x" }], edges: [] },
+    { width: 1200, height: 200, plans: order, topic: null });
+    assert.equal(t.labels.find((l) => l.y === y(1) - LABEL_H / 2)?.text, "X 3/3");
+  }
 }
 
 // overview.js: a code block that opens right after another closed is a block of its own, at its own indentation

@@ -79,11 +79,12 @@ export function treeLayout(graph, { width, height, plans = [], topic = null }) {
   const nodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
   const edges = Array.isArray(graph?.edges) ? graph.edges : [];
   // A name can be used again: an archived change and a new one called the same. The one that is not archived
-  // stands for the name (its state colours the lane, its tasks are the progress).
+  // stands for the name (its state colours the lane, its tasks are the progress); with none open, the newest
+  // archive, in whatever order the plans come.
   const byPlan = new Map();
   for (const p of plans ?? []) {
     const old = byPlan.get(p?.topic);
-    if (p?.topic && (!old || (old.archived && !p.archived))) byPlan.set(p.topic, p);
+    if (p?.topic && (!old || (old.archived && (!p.archived || String(p.archived) > String(old.archived))))) byPlan.set(p.topic, p);
   }
   const states = new Map([...byPlan].map(([t, p]) => [t, laneState(p)]));
   // and the archived change of a name an open plan stands for (the newest of them): the lane of its commits is its

@@ -342,6 +342,41 @@ plays scenarios: a space without a repo for a minute, a change of place, a jump 
 differently, git answering late, a `cd`, two copies of the mod, the board opened after a quiet hour. Against the
 mod as it was before this task six of its scenarios fail, each for the finding it is for.
 
+## What the third review changed
+
+A third reviewer read the second review's diff without having seen either review (findings 9.31 to 9.42 in
+`plan.md`). Three of them were faults that matter; the rest were edges of the second review's own fixes.
+
+**Git's word, not the working tree's look.** The tracked check rests on git comparing the index with the working
+tree. Where git does not compare, the check saw nothing: a file marked assume-unchanged or skip-worktree is not
+looked at, and a file below a folder that became a link is reported as gone, which the check let pass because a
+gone file fails to open anyway. Through the link it does not fail. Now only entries git compares pass (`ls-files -v`
+tags `H` and `M`), and a file git sees as gone is refused. Checking each folder on the way with `lstat` was the
+other way; it would need a call of its own on another machine and repeat what git already does.
+
+**An ended coordinator is none.** hc answers `hc get` for a terminal whose program has ended (`state: finished`)
+and refuses a send to it with the kind `finished`. The second review's brief owed after a fault of hc took that for
+a fault too: the lead heard that the coordinator ran. A finished terminal, or "no terminal" from an hc that reaches
+the machine, is now the end of the start, and the request is refused with hc's reason. `hc.Client.Gone` holds that
+rule for every caller. A lead that was told a brief would follow hears when it will not: its coordinator ended,
+another terminal has the address, or it was not ready for a day.
+
+**What an older relay could not read.** The baseline marks a machine once its old files were looked through. A
+relay that reads more than the one before (a number as id, since 9.12) finds requests that relay never recorded,
+and its mark says nothing about them. The mark carries a number now; a relay without a mark of its own number
+makes the baseline once more. That is one ledger key per machine instead of a pass that imitates the old parser.
+
+**Time that is not the requester's.** Two clocks counted time the machine was away: the hour an answer waits for a
+requester that takes no message, and the ten minutes a request stays open while hc fails. The first counts from
+when hc last did not reach the machine; the second needs six tries as well, since a request is not tried at all
+while no file of its machine can be read.
+
+**The place shown, not the folder noted.** The poll noted the folder a space names and judged later whether it was
+another place by what git said by then. For a worktree inside another checkout that git could not name at first,
+the folder later named itself, and the change of place was never made. The poll notes the top it showed; "another
+place" is judged against that. The board's copy asks git about a folder before it makes an absolute path relative
+to a guess.
+
 ## Weighed and left
 
 From the second review:
@@ -353,7 +388,15 @@ From the second review:
   in a case that ends a watch anyway; what hc really answers for a terminal of a cut machine stays unknown.
 - The draw's guess for a folder git was not asked about yet (the deepest known top it lies in) is wrong for a
   worktree that lies inside another checkout, until the poll has asked: at most one tick, in a space the Bridge
-  is shown in for the first time. Nothing is noted under the guess.
+  is shown in for the first time. (The third review found two places where something was noted under the
+  guess, 9.35 and 9.36; neither is any more.)
+
+From the third review and the check in the app:
+
+- The board's sideways scroll (8.22), so that many repos are not cut off: in the app it laid the columns out at
+  the width of their longest line, and one repo's long task filled the board. Taken back in Task 10; with very
+  many repos the columns are squeezed again.
+- The board says SCAN FAILED under SCANNING while it waits for its ask after one that failed. Both are true.
 - The tracked check is kept for a minute per file; a file swapped for a link within it is still read until the
   check is made again. Checking with every read would cost two git calls per ten seconds for every open
   document, on another machine each through hc.

@@ -33,6 +33,7 @@ Date.now = () => T;
 const TOPS = new Map(), COMMON = new Map(), REPOS = new Set();
 let fetches = [];
 let statusAnswer = null; // what striker serve does with an ask for /status (a scenario sets it)
+let override = null; // (url) → a body striker serve answers instead, or null (a scenario sets it)
 const find = (node, id) => {
   if (!node || typeof node !== "object") return null;
   if (node.id === id) return node;
@@ -44,17 +45,17 @@ globalThis.fetch = async (url) => {
   const u = new URL(url);
   if (u.pathname === "/status") return statusAnswer();
   const path = u.searchParams.get("path");
-  const body = !REPOS.has(path) ? { error: `${path} is not a git worktree` }
+  const body = override?.(u) ?? (!REPOS.has(path) ? { error: `${path} is not a git worktree` }
     : u.pathname === "/space" ? { topic: null, branch: "main", plan: null, spec_headings: [], coordinator: null, warnings: [] }
     : u.pathname === "/repo" ? { view: { plans: [] }, graph: { cols: 1, now: 0, lanes: [], nodes: [], edges: [] } }
     : u.pathname === "/overview" ? { briefing: {}, context: null, inventory: { changes: [], archived: [], capabilities: [], legacy: [] }, open_items: [], warnings: [] }
-    : { text: "# T\n", base: "# T\n", hunks: [] };
+    : { text: "# T\n", base: "# T\n", hunks: [] });
   return { ok: true, status: 200, json: async () => body };
 };
 function fresh() {
   S.spaces = []; S.panes = []; S.terminals = []; S.agents = []; S.shared = new Map(); S.runs = []; S.execs = []; S.sets = [];
   S.layout = JSON.parse(JSON.stringify(LAYOUT));
-  TOPS.clear(); COMMON.clear(); REPOS.clear(); fetches = [];
+  TOPS.clear(); COMMON.clear(); REPOS.clear(); fetches = []; override = null;
   S.exec = async (_cmd, args, opts) => {
     const none = { code: 128, stdout: "", stderr: "fatal: not a git repository" };
     if (args.includes("--show-toplevel")) {
@@ -253,6 +254,79 @@ scenario("copies", async () => { for (const [label, cwd, top] of SPELLINGS.slice
   assert.equal(sh(view.SPACE_KEY)?.cwd, top, label);
 } });
 
+// --- a read of /repo that failed is asked again soon; only "no repo here" keeps its minute --------------------
+scenario("repo-error", async () => {
+  fresh();
+  const B = await load();
+  repo("/repo", ".git");
+  space("s1", "repo", "/repo", true);
+  let fails = 1; // git through hc timed out once; the next read is fine
+  override = (u) => (u.pathname === "/repo" && fails-- > 0 ? { error: "exec --on remote1 --cwd /repo git: timed out after 30s" } : null);
+  B.showBridge("overview");
+  await ticks(B, 1);
+  assert.match(sh(B.REPO_KEY)?.error ?? "", /timed out/);
+  await ticks(B, Math.ceil(10000 / B.TICK) + 1); // the space's ten seconds, not the repo's minute
+  assert.equal(asked("/repo"), 2);
+  assert.equal(sh(B.REPO_KEY)?.error, null);
+  assert.ok(sh(B.REPO_KEY)?.data);
+});
+
+// --- a worktree inside another checkout that git is silent about at first is arrived at once git names it -------
+scenario("nested-silent", async () => {
+  fresh();
+  const B = await load();
+  repo("/repo", ".git");
+  repo("/repo/.wt/x", "/repo/.git");
+  TOPS.set("/repo/.wt/x", "throw"); // git times out there for now
+  space("s1", "repo", "/repo", true);
+  space("s2", "repo-x", "/repo/.wt/x", false);
+  B.showBridge("overview");
+  await ticks(B, 2);
+  B.setBottom({ kind: "terminal", address: "t9", label: "COORDINATOR · Y" }); // a terminal of /repo's plan
+  select("s2");
+  await ticks(B, 3); // git silent: shown as the checkout the folder lies in, nothing decided
+  TOPS.set("/repo/.wt/x", "/repo/.wt/x");
+  await ticks(B, 16); // past the half minute after which git is asked again
+  assert.equal(sh(B.SPACE_KEY)?.cwd, "/repo/.wt/x");
+  assert.deepEqual(find(S.layout, "bridge-bottom")?.content, BOTTOM_MOD, "the bottom field kept the other place's terminal");
+  assert.equal(sh(B.BRIDGE_KEY), "plan", "the mode never became the linked worktree's default");
+});
+
+// --- a board entry with an absolute path, in a worktree git was not asked about yet ---------------------------
+scenario("board-absolute", async () => {
+  fresh();
+  const view = await load(), board = await load(); // the Bridge's copy polls; the board's copy takes the click
+  repo("/repo", ".git");
+  repo("/repo/.wt/x", "/repo/.git");
+  space("s1", "repo", "/repo", true);
+  space("s2", "repo-x", "/repo/.wt/x", false);
+  view.showBridge("overview"); // git named /repo, and not yet the worktree inside it
+  await ticks(view, 2);
+  view.showBridge(null);
+  await ticks(view, 1);
+  assert.equal(board.openSpec("s2", "/repo/.wt/x/openspec/changes/x/design.md"), true);
+  await ticks(view, 3);
+  assert.deepEqual(sh(view.PICK_KEY)?.ctx, { kind: "change", name: "x" });
+  assert.ok(fetches.some((u) => u.pathname === "/doc" && u.searchParams.get("path") === "/repo/.wt/x"
+    && u.searchParams.get("file") === "openspec/changes/x/design.md"));
+
+  // a path git then shows to lie outside the space's repo: the board's own way (the terminal) is taken
+  fresh();
+  const view2 = await load(), board2 = await load();
+  repo("/repo", ".git");
+  repo("/repo/.wt/x", "/repo/.git");
+  space("s1", "repo", "/repo", true);
+  space("s2", "repo-x", "/repo/.wt/x", false);
+  view2.showBridge("overview");
+  await ticks(view2, 2);
+  view2.showBridge(null);
+  let fell = false;
+  assert.equal(board2.openSpec("s2", "/repo/README.md", () => { fell = true; }), true);
+  for (let i = 0; i < 5 && !fell; i++) await new Promise((r) => setTimeout(r, 0));
+  assert.equal(fell, true);
+  assert.equal(sh(view2.PICK_KEY), null);
+});
+
 // --- Striker's fleet (striker.js): what the sidebar and the board say about the scan ----------------------
 scenario("fleet", async () => {
   fresh();
@@ -294,6 +368,16 @@ scenario("fleet", async () => {
   for (let i = 0; i < 5 && sh(St.FLEET_KEY)?.pending; i++) await new Promise((r) => setTimeout(r, 0));
   assert.match(scan()[0], /^SCAN \S+ · STALE$/);
   assert.equal(St.fleetCounts()?.stale, true);
+
+  // the ask the board started gets no answer at all (striker serve takes the connection and says nothing):
+  // SCANNING for half a minute, then what is kept, with STALE
+  T += 3600e3;
+  St.showBoard(false);
+  statusAnswer = () => new Promise(() => {});
+  St.showBoard(true);
+  assert.equal(scan()[0], "SCANNING"); // (the failed scan before is still named under it)
+  T += 31000;
+  assert.match(scan()[0], /^SCAN \S+ · STALE$/);
 });
 
 const only = process.argv[2] ?? null;
