@@ -12,7 +12,7 @@ Striker SHALL read repos only with git commands that do not write, each with the
 - **THEN** Striker takes `main` as the default branch and writes no file
 
 ### Requirement: Changes against HEAD as git numbers them
-`/doc` SHALL return the hunks between a tracked file's HEAD version and its working text numbered as `git diff -U0` numbers them, comparing line ends as LF, and SHALL refuse a tracked symbolic link.
+`/doc` SHALL return the hunks between a tracked file's HEAD version and its working text numbered as `git diff -U0` numbers them, comparing line ends as LF. It SHALL take the file's name as it is, not as a pattern, and SHALL refuse a file that is a symbolic link, in the index or in the working tree.
 
 #### Scenario: A file checked out with CRLF
 - **WHEN** a working file differs from its HEAD version only in its line ends
@@ -25,6 +25,21 @@ Striker SHALL read repos only with git commands that do not write, each with the
 #### Scenario: A tracked link
 - **WHEN** `docs/link.md` is tracked as a symbolic link
 - **THEN** `/doc` refuses it and reads nothing
+
+#### Scenario: A name that is a pattern
+- **WHEN** `/doc` is asked for `*.md` in a repo with tracked Markdown files and an untracked file of that very name
+- **THEN** `/doc` refuses it
+
+#### Scenario: A working file replaced by a link
+- **WHEN** a file that is tracked as a plain file was replaced by a symbolic link in the working tree
+- **THEN** `/doc` refuses it
+
+### Requirement: A worktree without a main checkout stands for itself
+For a worktree of a repo that has no main checkout (a bare `.git` folder with its worktrees beside it) Striker SHALL read the repo's view, its parts and its lead's state by the worktree itself.
+
+#### Scenario: A bare repo with worktrees
+- **WHEN** `proj/wt` is a worktree of the bare repo `proj/.git`
+- **THEN** `/repo` for `proj/wt` answers with the repo's view
 
 ### Requirement: A task's text runs through its code blocks
 Striker SHALL read a task's section of `plan.md` up to the next heading outside a fenced code block; a line inside a code block SHALL be no heading, step, task or requirement. A code block is fenced by three or more backticks or tildes at any indentation and closed by at least as many of the same mark.

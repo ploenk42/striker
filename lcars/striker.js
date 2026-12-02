@@ -31,27 +31,29 @@ export async function pollFleet() {
   if (asking && Date.now() - asking < 90000) return;
   // the guard is this poll's own: one that was given up on (a fetch that hangs) must not clear a later poll's
   const mine = asking = Date.now();
-  const prev = shared(FLEET_KEY);
   try {
-    let next;
+    let data = null, error = null;
     try {
       const r = await fetch(STATUS_URL);
       if (r.ok) {
-        let data = null;
         try { data = await r.json(); } catch { /* unparsable body, handled below */ }
-        next = data && typeof data === "object"
-          ? { ok: true, at: Date.now(), updated: data.updated ?? null, repos: data.repos ?? [] }
-          : { ...(prev ?? {}), ok: false, error: "STRIKER SERVE BAD ANSWER", at: Date.now() };
+        if (!data || typeof data !== "object") { data = null; error = "STRIKER SERVE BAD ANSWER"; }
       } else {
-        next = { ...(prev ?? {}), ok: false, error: `STRIKER SERVE ANSWERED ${r.status}`, at: Date.now() };
+        error = `STRIKER SERVE ANSWERED ${r.status}`;
       }
     } catch {
-      next = { ...(prev ?? {}), ok: false, error: "STRIKER SERVE NOT RUNNING", at: Date.now() };
+      error = "STRIKER SERVE NOT RUNNING";
     }
+    // against what is kept now, not what was kept when the ask went out: the board may have been opened meanwhile
+    // (showBoard marks the fleet `pending`), and this answer is the one it waits for
+    const prev = shared(FLEET_KEY);
+    const next = data
+      ? { ok: true, at: Date.now(), updated: data.updated ?? null, repos: data.repos ?? [] }
+      : { ...(prev ?? {}), ok: false, error, at: Date.now(), pending: false };
     // Only a visible change is written, so a quiet fleet never redraws the window. What is visible: the payload
     // without the volatile `at`/`updated`; and the scan text (the second of `updated`, STALE), which only the
     // board shows, so it counts only while the board is on screen. Every write redraws every part of the frame.
-    const core = (s) => JSON.stringify({ ...(s ?? {}), at: 0, updated: 0 });
+    const core = (s) => JSON.stringify({ ...(s ?? {}), at: 0, updated: 0, pending: !!s?.pending });
     const onBoard = shared(VIEW_KEY) === "board";
     if (!prev || core(next) !== core(prev) || (onBoard && scanText(next, Date.now()) !== scanText(prev, Date.now()))) setShared(FLEET_KEY, next);
   } finally {
@@ -119,7 +121,9 @@ function crewNames() {
 // of calling the person).
 export function fleetCounts() {
   const f = shared(FLEET_KEY);
-  if (!Array.isArray(f?.repos)) return null;
+  // no fleet yet: nothing to count, unless the asks have failed from the start (striker serve was not running when
+  // the app came up). That is known, and it is not "scanning".
+  if (!Array.isArray(f?.repos)) return f?.ok === false ? { need: 0, working: 0, repos: 0, stale: true } : null;
   const live = new Map(agents().map((a) => [a.address, a]));
   const all = f.repos.filter((r) => r && typeof r === "object").map((r) => view(r, live));
   return {
@@ -135,7 +139,13 @@ export function fleetCounts() {
 export function showBoard(on) {
   setShared(VIEW_KEY, on ? "board" : null);
   run("layout.select", { stack: "work-view", child: on ? "striker-board" : "main" });
-  if (on) pollFleet(); // the board shows the time of the scan: ask now instead of at the next poll
+  if (!on) return;
+  // The board shows the time of the scan, and the fleet that is kept may be from long ago (it is written only when
+  // it changes while the board is hidden). So the board says SCANNING, not that old time with STALE, until the ask
+  // that goes out now has answered (pollFleet writes the answer over the mark).
+  const f = shared(FLEET_KEY);
+  if (f && !f.pending) setShared(FLEET_KEY, { ...f, pending: true });
+  pollFleet();
 }
 // Striker: the Claude with the label striker.self (e.g. as the lead of herdr-mods), else the one in the space STRIKER
 const strikerAgent = () => {
@@ -308,9 +318,10 @@ function column(v, now) {
     .child(div().w_full().h(18).flex_none().bg(head).rounded_bl(18));
 }
 
-// SCAN time comes from the report's own `updated`; old or failed data is marked STALE
+// SCAN time comes from the report's own `updated`; old or failed data is marked STALE. While the board waits for
+// the ask it started when it was opened (`pending`), it says so.
 function scanText(f, now) {
-  if (!f?.at) return "SCANNING";
+  if (!f?.at || f.pending) return "SCANNING";
   const t = Date.parse(f.updated ?? "") || f.at;
   const stale = f.ok === false || now - t > 60000;
   return `SCAN ${stardate(t)}${stale ? " · STALE" : ""}`;

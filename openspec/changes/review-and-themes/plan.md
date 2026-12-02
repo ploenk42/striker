@@ -7,7 +7,7 @@ ends the task.
 Checks after every task:
 
 - `go test ./...` in `striker/`
-- `node lcars/bridge.check.mjs`
+- `node lcars/bridge.check.mjs`, and from Task 9 on `node lcars/bridge.sim.mjs`
 - the mod's load check, with its output sent to files (a direct call loses it on Windows):
   `Start-Process -FilePath herdr-app -ArgumentList "check","<path>\lcars" -NoNewWindow -Wait -RedirectStandardOutput out.txt -RedirectStandardError err.txt`,
   then `out.txt` reads `check passed: …`
@@ -288,6 +288,40 @@ CLI, the labels, the status file and security; tests beside the Go files (new `b
    was disconnected to look. What hc answers to `hc get` for a terminal of such a machine is not known; the
    code takes neither answer for "gone".
 3. Not run here, as in Task 7: `awayteam.sh`.
+
+The mod:
+
+| # | Finding | What was done |
+| --- | --- | --- |
+| 9.16 | a jump (a board entry, PLAN ▸ into a change's space) and `lcars.plan:<change>` note their place under the folder the space names; the poll compares with the top git makes of it. Where the two are spelled differently the pick is dropped and the document not shown | a place is noted as the space names it and compared through git's answers (`noted`, `samePlace`) |
+| 9.17 | a folder that is no repo is never "decided": `git rev-parse --git-common-dir` runs with every tick, and the jump mark, the bottom field's terminal and the scroll position of the place before stay. An answered "is not a git worktree" is asked again every ten seconds | arriving at a place is done at once; only its mode waits for git. A miss is asked again after half a minute, and not at all where git named no top. An answer that names an error is an answer |
+| 9.18 | the block diff's fix for cut blocks (8.3) held only for hunks without new lines: a hunk whose new lines are another block's still leaves the cut block "same" with its old version after it; a blank line put into a paragraph marks nothing; a block deleted after a cut block is struck before it | the rule is one now: a block of the base is still there when all its lines were kept and are a block by themselves; every other old block is struck, every other new block marked, each old one before what holds its first line now (`mapLines`) |
+| 9.19 | git's answers about a folder's top were kept in a module variable. Each part of the frame runs its own copy of the mod and only the Bridge's copy polls: the bottom field, the tab bar and the board looked for a place's answers under the folder as the space spells it (on Windows with backslashes, where git writes slashes) | the answers are shared state (`bridge.tops`), published before anything is kept under them |
+| 9.20 | a space on another machine takes a fleet entry of this computer that has its name | an entry counts only on its side of the line between this computer and the others |
+| 9.21 | when git names a folder's top that it could not name a moment ago, the poll takes it for another place: pick, mode and bottom terminal go | whether the place changed is judged by what git has said by now; a folder git cannot name falls back to the known top it lies in |
+| 9.22 | `taskSteps`: a code block that opens right after another closed inherits whether it stands under a step | judged where each block opens (`fences().opens`) |
+| 9.23 | the tree, with an archived and an open change of one name: the archived one's lane is labelled with the open one's count and THIS PLAN, and a merge to come is drawn in the past's colour | a past lane has the archived plan's own count; a merge takes the lane of its time |
+| 9.24 | CHANGED BY sorts an archive without a date above every date and shows UNKNOWN as its date | last, and no date (as 8.11 did for OVERVIEW) |
+| 9.25 | a check compared `crewLabel` with itself | it names the text |
+| 9.26 | the board, opened after a quiet hour, shows the old scan time with STALE until its own ask has answered | SCANNING until then (`pending`) |
+| 9.27 | with `striker serve` not running when the app starts, the sidebar says SCANNING for good | STALE, as soon as the first ask has failed |
+| 9.28 | the fleet counts as changed whenever any field of `/status` differs, also fields only the board draws | left: the real answer was read three times, 20 s apart, with a lead at work, and only the report's `updated` moved, which is left out already. Comparing by field would make every new reader of the fleet a field to forget |
+| 9.29 | a part without a timer reads whether the window is presented only while it is paused; if the host draws a part again for what its last draw read, the window coming back draws nothing. The MACHINES count has no timer either | read with every draw; the status row's timer draws when the count of machines is another than the one drawn |
+| 9.30 | nothing ran the poll: `bridge.check.mjs` checks what is pure, and 9.16, 9.17, 9.19 and 9.21 are not | `lcars/bridge.sim.mjs` runs `bridge.js` and `striker.js` as they are under node, with stand-ins for the host and gpui (`lcars/sim/`) |
+
+Files: `lcars/` (`bridge.js`, `blocks.js`, `space.js`, `overview.js`, `tree.js`, `nav.js`, `striker.js`, `main.js`,
+`bridge.check.mjs`, new `bridge.sim.mjs`, new `sim/herdr.mjs`, `sim/gpui.mjs`).
+
+1. Checks first in `bridge.check.mjs` for what is pure: the reviewer's three block cases and more (a blank line
+   put in and taken out, a block deleted after a cut one, hunks that do not fit the texts), 800 random small
+   documents against a line diff of their own (what reads as unchanged is exactly what was there and still is),
+   back-to-back code blocks, the tree's two plans of one name, CHANGED BY, `repoPathFor` both ways.
+2. `node lcars/bridge.sim.mjs` prints `ok` (it needs node 22.15 or newer). Its scenarios, each runnable by name:
+   `no-repo`, `arrive`, `mode-waits`, `jump` (five spellings of a folder, from the Bridge and from the board),
+   `named-anew`, `cd`, `copies`, `fleet`. Run against the mod as it was before this task, six of the first seven
+   fail, each for its finding; `cd` passes there too (it guards 8.4).
+3. After the changes: both checks print `ok`; `herdr-app check` says `check passed`; the TypeScript check shows no
+   unknown name in the mod's own files.
 
 ### Task 10: Check in the app after a Herdr restart, format the Go files left unformatted, validate
 

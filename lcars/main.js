@@ -112,7 +112,13 @@ export default class Lcars extends View {
     // the sidebar no longer shows Shepherdr; the status arm still does, and only while it runs
     if (part === "bottom") {
       this.poll(cx);
-      cx.timer.every(POLL, (cx) => { if (!idle()) this.poll(cx); });
+      cx.timer.every(POLL, (cx) => {
+        if (idle()) return;
+        this.poll(cx);
+        // the row counts the machines, and nothing says that the host draws this part again when one is added or
+        // taken away: look, and draw when the count is another than the one drawn
+        if (machines().filter((m) => m.name).length !== this.away) cx.notify();
+      });
     }
     // Striker's fleet: the sidebar (always shown) keeps it fresh for the board and the status arm
     if (part === "side" || part === "board") {
@@ -177,8 +183,11 @@ export default class Lcars extends View {
   render() {
     // every part draws in the shown theme: the person's pick for this session, else the one named like the layout
     setTheme(themeFor(shared(THEME_KEY), shared("layout")));
-    // the window is presented again after a pause of the timers: ask now, not at the next tick
-    if (this.paused && presented()) { this.paused = false; this.now = Date.now(); this.wake?.(); }
+    // The window is presented again after a pause of the timers: ask now, not at the next tick. Whether it is
+    // presented is read with every draw, not only while paused: a host that draws a part again for what its last
+    // draw read would otherwise not draw it when the window comes back.
+    const shown = presented();
+    if (this.paused && shown) { this.paused = false; this.now = Date.now(); this.wake?.(); }
     const part = props()?.part;
     if (part === "top") return this.top();
     if (part === "side") return this.side();
@@ -350,7 +359,7 @@ export default class Lcars extends View {
     const n = { working: 0, blocked: 0, done: 0 };
     for (const a of crew) if (Object.hasOwn(n, a.status)) n[a.status]++;
     const fleet = fleetCounts();
-    const away = machines().filter((m) => m.name).length;
+    const away = this.away = machines().filter((m) => m.name).length; // kept: the timer looks whether it still holds
     const elbow = div().id("menu").w(SIDE).h_full().flex_none().bg(ROLE.neutral).rounded_bl(40)
       .flex().items_start().justify_end().pr(10).text_color(ROLE.ink).text_size(TEXT_MIN).font_weight(700)
       .cursor_pointer().hover((st) => st.bg(ROLE.hover)).on_click(() => menu("global", {}))

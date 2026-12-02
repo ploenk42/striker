@@ -171,10 +171,11 @@ export function planFile(ctx, plan = null) {
 
 // The changes whose deltas touch a capability: open ones by name, archived ones newest first. `plans` (/repo's
 // view.plans, every change with its capabilities) is the whole list; without it /overview's inventory, which
-// holds only the newest archived changes.
+// holds only the newest archived changes. An archive folder without a date ("unknown") has none to sort by and
+// comes last, as in OVERVIEW's list (overview.js newestFirst).
 export function changedBy(cap, ov, plans = null) {
   const touches = (c) => arr(c?.capabilities).includes(cap);
-  const byDate = (a, b) => String(b.date).localeCompare(String(a.date));
+  const byDate = (a, b) => (Number(isArchiveDate(b.date)) - Number(isArchiveDate(a.date))) || String(b.date).localeCompare(String(a.date));
   if (Array.isArray(plans)) {
     const mine = plans.filter((p) => p?.topic && !p.legacy && touches(p));
     return { open: mine.filter((p) => !p.archived).map((p) => p.topic),

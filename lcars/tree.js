@@ -86,6 +86,13 @@ export function treeLayout(graph, { width, height, plans = [], topic = null }) {
     if (p?.topic && (!old || (old.archived && !p.archived))) byPlan.set(p.topic, p);
   }
   const states = new Map([...byPlan].map(([t, p]) => [t, laneState(p)]));
+  // and the archived change of a name another plan stands for (the newest of them): the lane of its commits is its
+  // own, not the new change's
+  const older = new Map();
+  for (const p of plans ?? []) {
+    if (!p?.topic || !p.archived || byPlan.get(p.topic) === p) continue;
+    if (!older.has(p.topic) || String(p.archived) > String(older.get(p.topic).archived)) older.set(p.topic, p);
+  }
   const laneOf = new Map(lanes.map((l) => [l.index, l]));
 
   const perLane = new Map();
@@ -167,7 +174,8 @@ export function treeLayout(graph, { width, height, plans = [], topic = null }) {
       else if (st === "interrupted") marks.push({ x, y, r: 4.5, ring: ROLE.neutral, alpha: 1 });
       else marks.push({ x, y, r: 4, ring: ROLE.neutral, dash: true, alpha: n.future ? FUTURE + 0.15 : 1 });
     } else if (n.kind === "merge") {
-      const color = colorOf(laneOfPlan(lanes, n.plan));
+      // of two lanes with one name, a merge to come is the new change's and a merge that happened the old one's
+      const color = colorOf(laneOfPlan(lanes, n.plan, (lane) => past(lane) === !n.future));
       marks.push(n.future ? { x, y, r: 3.5, ring: color, dash: true, alpha: FUTURE + 0.15 } : { x, y, r: 3.5, fill: color, alpha: 1 });
     } else if (n.lane !== 0) {
       marks.push({ x, y, r: 2.5, fill: colorOf(n.lane), alpha: n.future ? FUTURE : 1 });
@@ -186,11 +194,14 @@ export function treeLayout(graph, { width, height, plans = [], topic = null }) {
     const right = Math.min(first, forkX.get(l.index) ?? Infinity) - LABEL_GAP;
     const chars = Math.floor(right / LABEL_CHAR);
     if (chars < MIN_CHARS) continue;
+    // whose lane it is: the plan that stands for the name, unless the lane is the past of an archived change of
+    // that name. That one has its own count, and it is not the plan the space is working on.
+    const plan = (past(l.index) && older.get(l.plan)) || byPlan.get(l.plan);
     const extra = [];
-    if (topic && l.plan === topic) extra.push("THIS PLAN");
+    if (topic && l.plan === topic && plan === byPlan.get(l.plan)) extra.push("THIS PLAN");
     const deps = (l.blocked_by ?? []).filter(Boolean);
     if (deps.length) extra.push(`AFTER ${deps.map(up).join(", ")}`);
-    const text = fitLabel(up(l.plan), extra.join(" · "), chars, progressText(byPlan.get(l.plan)));
+    const text = fitLabel(up(l.plan), extra.join(" · "), chars, progressText(plan));
     const w = Math.min(right, text.length * LABEL_CHAR);
     labels.push({ x: right - w, y: Y(l.index) - LABEL_H / 2, w, text, color: colorOf(l.index), align: "right",
       alpha: list.every((n) => n.future) ? 0.75 : 1 });
@@ -256,6 +267,8 @@ export function columnXs(cols, nodes, width, now = cols - 1) {
   return xs;
 }
 
-function laneOfPlan(lanes, plan) {
-  return lanes.find((l) => l.index !== 0 && l.plan === plan)?.index ?? 0;
+// The lane of a plan: its first one, and of several with that name the first that `want` takes (when given).
+function laneOfPlan(lanes, plan, want = null) {
+  const own = lanes.filter((l) => l.index !== 0 && l.plan === plan);
+  return ((want && own.find((l) => want(l.index))) || own[0])?.index ?? 0;
 }

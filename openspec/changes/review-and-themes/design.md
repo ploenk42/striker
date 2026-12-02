@@ -207,7 +207,8 @@ the mode, the answers of all four endpoints) by the place it shows. For a space 
 from the first terminal's live folder, so a `cd docs` there was "another place": the pick was dropped, the mode
 reset and everything asked again. The poll now asks git for the top of the raw folder and keys by that; the draw
 resolves the same way without asking (what git answered for this folder, else the deepest known top the folder
-lies in). The bottom field's terminal is kept with its place and goes when the place changes.
+lies in). The bottom field's terminal is kept with its place and goes when the place changes. (Where git's
+answers are kept, and how two places are compared, changed again with the second review; see there.)
 
 **One writer of the layout.** `layout()` carries which child the work area's stack shows, and `layout.set` writes
 it into the layout file. The bottom-field swap knew that (it sets the stack back to `main` for the file and selects
@@ -239,13 +240,123 @@ otherwise stay on whatever terminals later carry those addresses).
 
 **A block that lost its end is changed.** The block diff marks what a hunk touches. A deletion at the very end or
 start of a block touches no line of the new block, so the block stayed "same" (and, for an end cut, its old
-version was drawn after it). Such a hunk now counts for the block it cut, by what the old text had there.
+version was drawn after it). Such a hunk now counts for the block it cut, by what the old text had there. (That
+was a rule for one kind of hunk; the second review replaced it by one rule for all, see there.)
 
 **Fences are read one way, here too.** `docHeadings` and `taskSteps` follow the same rule as Striker's
 `internal/md` (mark and length, any indentation). And a WORKING card's `STEP n/m` comes from the ticks in the
 task's own plan text instead of Striker's count, which for an OpenSpec task is always one step.
 
+## What the second review changed
+
+Tasks 6 to 8 rewrote a good part of the relay, the Bridge's data path and the mod's poll, and the one who wrote
+that was the one who had reviewed the code before. So the diff of those three tasks went to two reviewers who had
+seen none of it, one for Go and one for the mod, with the brief to find what the changes broke or left half done
+and to prove it with a run. `plan.md` (Task 9) lists what they found: fifteen points each. Most are in code those
+tasks wrote. The decisions behind the larger ones:
+
+**An empty list says nothing about a machine hc does not reach.** hc lists the terminals of this machine and of
+each connected machine. A machine that is connecting, needs a login or is unreachable is named in the answer's
+`machines`, and its terminals are left out (hc's own schema says so: `ListResult`, `MachineView.state`). The relay
+asks hc "who carries this label" in six places and took an empty answer for "nobody": the answer to a request was
+dropped, a watch was closed because "the coordinator is gone", a dispatch was refused for the same reason or its
+count of running agents came out too low, and `start-lead` and `start-coordinator` would have started a second
+one. `hc.ListLabelOn` now says whether hc had a line to the machine; without one nothing is concluded and the
+question is asked again. The same care goes for hc's "no such terminal": it ends a watch, drops an owed brief or
+refuses a `send` only when hc names that terminal's machine as connected (`relay.gone`). What hc answers to
+`hc get` for a terminal of a machine it has lost was not looked at (no machine was cut off for it), so the code
+takes neither possible answer for "gone". An answer for a requester on such a machine now waits a day, like a
+watched agent's result, instead of an hour.
+
+**A fault of hc before anything was started is not the request's outcome.** Task 7 left a request open when hc
+could not say whether the coordinator runs. The same holds for every look before the start: finding the
+worktree, reading the change, looking at the agent a `send` is for, and `hc run` answering that it has no line.
+`hc.Unreached` names that kind of failure (hc's "unavailable", a machine left out of a listing, a timeout). It is
+not for ever: after ten minutes the fault is recorded and answered like any other, so a requester does not wait
+without a word on one that stays. A `hc run` that timed out is an outcome at once; the agent may be starting.
+
+**After the start, what is missing is owed.** A coordinator that was started and labelled is there, and a second
+request for it is refused. If hc then fails before the brief has gone out, refusing the first request too leaves
+a coordinator that nobody can brief. `coord.Start` says which side of the start a failure is on
+(`BriefError`), and the relay treats the later side like a coordinator in front of a dialog: the request counts
+as carried out, the brief is sent with a later tick.
+
+**One entry, two writers.** The relay loop clears an entry's answer, a watcher marks its result as delivered,
+and both do it after hc calls that take seconds, from a copy they read before. Whoever wrote second undid the
+other's field; a result was then told twice. `Ledger.Update` changes fields of the entry as it is now, under the
+ledger's lock.
+
+**A watch is of one agent.** hc gives addresses out again. The check "is this turn one I delivered already"
+looked at every delivered turn the ledger knows for the address, also those of an agent that had it before: the
+new agent's first result (turn 1) looked old (turn 2 was delivered) and was waited on for ever. Only the agent's
+own life counts now, from its newest start entry on. And while a watch waits for a new turn after a `send`, it
+asks once a minute whether the terminal still is the agent; before, it only asked once a result had come.
+
+**What must arrive is sent until it does.** The notice that an agent waits for an input was sent once; if it did
+not get through, the agent stayed blocked and its coordinator never heard. It is repeated like a result, with
+growing pauses, for a day. The answer for a request cut short by serve's end was measured from when the request
+was begun, so one failed try a night later ended it; its hour starts when the answer is written.
+
+**The baseline holds a machine only for what may still come.** One old status file that hc cannot read kept
+every request of its machine waiting, for good and without a line in the log. A file hc reached and could not
+read (no permission, no text, gone meanwhile) is now named and skipped: the relay cannot read its requests in
+any later tick either. A machine that does not answer, or a read that timed out, still holds it, and the log
+says why, once an hour.
+
+**The tracked check names a file.** `/doc` asked git whether its `file` is tracked and passed the name as git
+takes pathspecs: `*.md` or `:(top)x.md` passed as soon as they matched any tracked file, and the file read after
+that is the one literally so named, tracked or not. The name is now taken literally and compared with what git
+lists. The check also looked at the index only; a working file replaced by a link since passes it. Git's own
+comparison of index and working tree (`diff-files --raw`, which compares modes and runs nothing) closes that,
+within the minute the check is kept for.
+
+**Every copy of the mod knows the same tops.** Each part of the frame runs its own copy of the mod's code over
+the same host state. Task 8 kept git's answer for a folder's top in a module variable, and only the Bridge's
+copy polls: the bottom field, the tab bar and the board looked for a place's answers under the folder as the
+space spells it, while they are kept under the top as git spells it. On Windows those differ for every local
+space outside the fleet (backslashes against slashes), so the tree would have stood at SCANNING there. Git's
+answers are now shared state (`bridge.tops`), published before anything is kept under them. Two places are
+compared through those answers on both sides (`samePlace`), so it no longer matters in which spelling either
+was noted; and a place noted for later (a pick, a jump, the bottom field's terminal) is the folder as the space
+names it, because git may not have been asked about it yet when it is noted, and a guess noted then would stay
+a guess.
+
+**Arriving is not deciding.** When the Bridge comes to another place, what belongs to the place before goes: the
+jump mark, the bottom field's terminal, the scroll position, the pick. Task 8 put all of that behind git's word
+on what kind of checkout the new place is, to not decide the mode on a guess; in a folder without a repo that
+word never comes, so nothing was cleared and git was asked with every tick. Only the mode waits now. A miss is
+kept for half a minute like a failed ask for the top, and where git named no top it is not asked what kind of
+checkout no repo is.
+
+**The block diff is one rule.** 8.3 added a case for deletions that cut a block. The reviewer's three
+counter-examples are the same fault with other hunks (new lines that belong to another block, a blank line put
+in). Instead of more cases the diff now maps each line of the base to its place in the working text and asks one
+thing of each old block: are all its lines still there, and are they a block by themselves? If so the pair is
+unchanged; every other old block is struck and every other new block marked. A random check holds it to what
+that means: what reads as unchanged is exactly what was there before and still is.
+
+**A check that runs the poll.** None of the mod's faults above shows in `bridge.check.mjs`, which checks what
+is pure; they are in what the poll does across ticks and between copies. `lcars/bridge.sim.mjs` loads `bridge.js`
+and `striker.js` as they are under node, with stand-ins for the host's module and for gpui (`lcars/sim/`), and
+plays scenarios: a space without a repo for a minute, a change of place, a jump into a folder git spells
+differently, git answering late, a `cd`, two copies of the mod, the board opened after a quiet hour. Against the
+mod as it was before this task six of its scenarios fail, each for the finding it is for.
+
 ## Weighed and left
+
+From the second review:
+
+- Comparing the fleet by the fields the parts outside the board read (9.28): the real `/status` was read three
+  times, 20 s apart, with a lead at work, and only the report's `updated` moved, which the comparison leaves out
+  already. Field by field, every new reader of the fleet would be a field to forget.
+- `relay.gone` asks hc for its machines when a terminal is "not found" on another machine. That is one more call
+  in a case that ends a watch anyway; what hc really answers for a terminal of a cut machine stays unknown.
+- The draw's guess for a folder git was not asked about yet (the deepest known top it lies in) is wrong for a
+  worktree that lies inside another checkout, until the poll has asked: at most one tick, in a space the Bridge
+  is shown in for the first time. Nothing is noted under the guess.
+- The tracked check is kept for a minute per file; a file swapped for a link within it is still read until the
+  check is made again. Checking with every read would cost two git calls per ten seconds for every open
+  document, on another machine each through hc.
 
 From the review of fleet and relay, each recorded in `BUGS.md`:
 
@@ -318,6 +429,13 @@ board's lines, the prompt block and the layout all follow, and nothing else chan
   tree's sub-lanes and same-named plans.
 - `bridge.check.mjs`: every theme has every role as `#rrggbb`; `themeFor`; `setTheme` with made-up themes;
   `layouts/lcars.json` equals the generated layout; another theme changes colours only.
+- From the second review, Go: a test per finding, built on the reviewer's reproduction (a watch on a reused
+  address, the blocked notice, the brief owed, the two writers of an entry, a machine without a line in every
+  place that asks hc for a label, requests written by hand, the baseline's unreadable file); real git for a bare
+  repo with worktrees, for names that are patterns and for a file swapped for a link; a child process under a
+  console host that ends with it.
+- From the second review, the mod: `bridge.check.mjs` with the block diff's cases and 800 random documents;
+  `bridge.sim.mjs`, which runs the poll under node (see above).
 - Static: the TypeScript check before and after; no hex colour outside `lcars/themes/`.
 - Load: `herdr-app check` with its output captured.
 - By hand after a Herdr restart: the frame, the board and the three Bridge modes look as before (screenshots).

@@ -16,7 +16,7 @@ SPEC always shows one context:
 | Context | Files on the elbow | Cross links under them |
 | --- | --- | --- |
 | The vision (README or `docs/VISION.md`) | `VISION` | **LINKED SPECS**: the capabilities the vision links. **NOT IN VISION**: those it does not link, with a red dot |
-| A capability (`openspec/specs/<path>/spec.md`) | the capability | **CHANGED BY**: the changes whose spec deltas touch it, open ones with a **PLAN ▸** pill, archived ones dimmed with their date |
+| A capability (`openspec/specs/<path>/spec.md`) | the capability | **CHANGED BY**: the changes whose spec deltas touch it, open ones with a **PLAN ▸** pill, archived ones dimmed with their date, newest first (one whose archive folder has no date comes last, without one) |
 | A change | `PROPOSAL`, `DESIGN`, one `DELTA · <capability>` per spec delta, each delta with a **SPEC ▸** pill to its capability | – (an archived change notes its date) |
 | Any other file (from a link) | that file | – |
 
@@ -61,6 +61,12 @@ block:
 | Unchanged | Plain text |
 | Added (not committed yet) | A 4 px blue bar on its left; the text stays tan |
 | Removed (in HEAD, gone from the worktree) | Gray and struck through, as plain text: a code block keeps its lines, a list shows one line per item |
+
+A block is unchanged when every line of it is as in the last commit and those lines are still a block by
+themselves. So a block is marked not only when one of its lines was rewritten, but also when it lost its last or
+first line, when a blank line split it in two, or when the blank line between it and its neighbour went and the
+two became one. The old version stands struck right before the new one; a block that was deleted after it stays
+after it.
 
 **Click on a link in the text:** a link to another Markdown file of the repo moves the Bridge to that document's
 place (a capability spec, a change's design, its `plan.md` in PLAN, the vision); a web link (`http`, `https`) or a

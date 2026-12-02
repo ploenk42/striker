@@ -126,18 +126,21 @@ export function interruptedText(change, plan) {
 // (internal/md): a block opens with three or more backticks or tildes, at any indentation, and closes with a line
 // of at least as many of the same mark and nothing else, so a block can quote shorter fences. A backtick fence has
 // no backtick after it on its line (that would be inline code). The returned function takes the next line and
-// says whether it belongs to a block (the fence lines too).
+// says whether it belongs to a block (the fence lines too); its `opens` then tells whether that line opened one.
 export function fences() {
   let mark = "", n = 0;
-  return (line) => {
+  const next = (line) => {
+    next.opens = false;
     const m = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(line);
     if (n) {
       if (m && m[1][0] === mark && m[1].length >= n && !m[2].trim()) { mark = ""; n = 0; }
       return true;
     }
-    if (m && !(m[1][0] === "`" && m[2].includes("`"))) { mark = m[1][0]; n = m[1].length; return true; }
+    if (m && !(m[1][0] === "`" && m[2].includes("`"))) { mark = m[1][0]; n = m[1].length; next.opens = true; return true; }
     return false;
   };
+  next.opens = false;
+  return next;
 }
 
 // A task's steps from its plan text: the top-level "- [ ]" / "- [x]" lines, or numbered "1." lines (no tick of
@@ -147,16 +150,14 @@ export function taskSteps(body) {
   const out = [];
   let cur = null;
   const inBlock = fences();
-  let was = false, under = false; // inside a block, and whether it is indented under a step
+  let under = false; // whether the block the lines are in is indented under a step
   for (const line of String(body ?? "").split(/\r?\n/)) {
-    const code = inBlock(line);
-    if (code) {
-      if (!was) under = !!cur && /^[ \t]/.test(line);
-      was = true;
+    if (inBlock(line)) {
+      // judged where each block opens: one that opens right after another closed is not the same block
+      if (inBlock.opens) under = !!cur && /^[ \t]/.test(line);
       if (under) cur.md += `\n${line}`; else cur = null;
       continue;
     }
-    was = false;
     const m = /^- \[( |x|X)\]/.exec(line);
     if (m) { cur = { done: m[1] !== " ", md: line }; out.push(cur); }
     else if (/^\d+\.\s/.test(line)) { cur = { done: null, md: line }; out.push(cur); }

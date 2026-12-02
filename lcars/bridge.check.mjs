@@ -917,8 +917,11 @@ assert.deepEqual(kinds(diffBlocks(undefined, "x", undefined)), ["same:x"]);
     { topic: "undated", archived: "unknown", capabilities: ["room"] },
     { topic: "oldplan", legacy: true, capabilities: ["room"] },
   ];
+  // newest first; an archive folder without a date has none to sort by and comes last
   assert.deepEqual(changedBy("room", ov, plans), { open: ["sat"],
-    archived: [{ name: "undated", date: "unknown" }, { name: "new", date: "2026-11-20" }, { name: "ancient", date: "2025-01-05" }] });
+    archived: [{ name: "new", date: "2026-11-20" }, { name: "ancient", date: "2025-01-05" }, { name: "undated", date: "unknown" }] });
+  assert.deepEqual(changedBy("room", { inventory: { changes: [], archived: [{ name: "u", date: "unknown", capabilities: ["room"] },
+    { name: "d", date: "2026-01-02", capabilities: ["room"] }, { name: "n", capabilities: ["room"] }] } }).archived.map((a) => a.name), ["d", "u", "n"]);
   assert.deepEqual(changedBy("heating", ov, plans), { open: ["sat"], archived: [] });
   assert.deepEqual(changedBy("room", ov, null), changedBy("room", ov)); // /repo not answered yet: /overview's list
   assert.ok(isArchiveDate("2026-11-20") && !isArchiveDate("unknown") && !isArchiveDate("") && !isArchiveDate(null));
@@ -1006,8 +1009,19 @@ assert.deepEqual(kinds(diffBlocks(undefined, "x", undefined)), ["same:x"]);
   const fleet = [{ name: "alpha", machine: "remote1", path: "/srv/alpha", space: "alpha", space_path: "/srv/alpha", coordinators: [] }];
   assert.deepEqual(repoPathFor({ name: "alpha", machine: null, folder: "C:/src/alpha" }, fleet, [], []), { path: "C:/src/alpha", machine: null });
   assert.deepEqual(repoPathFor({ name: "alpha", machine: "r1", folder: "/home/x" }, fleet, [], []), { path: "/srv/alpha", machine: "remote1" });
+  // and the other way round: a clone on another machine is not this computer's repo of that name
+  const here = { name: "beta", machine: null, path: "/Users/p/beta", space: "beta", space_path: "/Users/p/beta", coordinators: [] };
+  const clone = { name: "beta", machine: "r1", folder: "/home/x/beta" };
+  assert.deepEqual(repoPathFor(clone, [here], [], []), { path: "/home/x/beta", machine: "r1" });
+  // with an entry of another machine behind the local one, that is the one (hc's name for the machine may differ)
+  const there = { ...here, machine: "remote1", path: "/srv/beta", space_path: "/srv/beta" };
+  assert.deepEqual(repoPathFor(clone, [here, there], [], []), { path: "/srv/beta", machine: "remote1" });
+  assert.deepEqual(repoPathFor({ name: "beta", machine: null, folder: "/x" }, [there, here], [], []), { path: "/Users/p/beta", machine: null });
   assert.deepEqual(crewLines({ status: "working", program: { name: "Claude Code" } }, null), ["CLAUDE CODE", "WORKING"]);
-  assert.equal(crewLabel({ status: "idle" }, ""), crewLabel({ status: "idle" }, null));
+  // without a space the label is the state alone, no " · " in front of it
+  assert.equal(crewLabel({ status: "idle" }, ""), "STANDING BY");
+  assert.equal(crewLabel({ status: "idle" }, null), "STANDING BY");
+  assert.equal(crewLabel({ status: "idle" }, "alpha"), "ALPHA · STANDING BY");
 }
 
 // tree.js: parallel tasks on a lane beside the change's own are not joined where no edge joins them; of two plans
@@ -1034,6 +1048,138 @@ assert.deepEqual(kinds(diffBlocks(undefined, "x", undefined)), ["same:x"]);
     assert.equal(now?.color, ROLE.working);
     assert.equal(t2.marks.find((m) => m.y === y(1))?.fill, ROLE.done); // the archived change's commit on its own lane
   }
+}
+
+// --- what the second review found (change review-and-themes, task 9) ---
+
+// tree.js: an archived change and a new one of the same name each keep their own lane's label and merge
+{
+  const y = (lane) => TOP + lane * LANE;
+  const plans = [{ topic: "x", state: "in progress", live: true, tasks: [{ state: "todo" }, { state: "todo" }] },
+    { topic: "x", state: "done", archived: "2026-10-01", tasks: [{ state: "done" }, { state: "done" }, { state: "done" }] },
+    { topic: "x", state: "done", archived: "2025-01-01", tasks: [{ state: "done" }] }];
+  const lanes = [{ index: 0 }, { index: 1, plan: "x", label: "X" }, { index: 2, plan: "x", label: "X" }];
+  const nodes = [{ id: "c:1", col: 2, lane: 1, kind: "commit", state: "done", plan: "x" },
+    { id: "m:old", col: 3, lane: 0, kind: "merge", plan: "x" },
+    { id: "t:x:1", col: 6, lane: 2, kind: "task", state: "todo", future: true },
+    { id: "m:new", col: 8, lane: 0, kind: "merge", plan: "x", future: true }];
+  for (const order of [plans, [...plans].reverse()]) {
+    const t = treeLayout({ cols: 9, now: 4, lanes, nodes, edges: [] }, { width: 1200, height: 200, plans: order, topic: "x" });
+    const label = (lane) => t.labels.find((l) => l.y === y(lane) - LABEL_H / 2);
+    // the past lane: the archived change's own count (the newest archive), gold, and not the plan worked on here
+    assert.equal(label(1)?.text, "X 3/3");
+    assert.equal(label(1)?.color, ROLE.done);
+    assert.equal(label(2)?.text, "X 0/2 · THIS PLAN");
+    assert.equal(label(2)?.color, ROLE.working);
+    const merge = (id) => t.marks.find((m) => m.x === t.xs[nodes.find((n) => n.id === id).col] && m.y === y(0));
+    assert.equal(merge("m:old")?.fill, ROLE.done); // the merge that happened: the archived change's
+    assert.equal(merge("m:new")?.ring, ROLE.working); // the merge to come: the new change's, not the past's gold
+  }
+  // one plan of a name: nothing changes for it, also on a lane that is all commits
+  const one = treeLayout({ cols: 9, now: 8, lanes: [{ index: 0 }, { index: 1, plan: "y", label: "Y" }],
+    nodes: [{ id: "c:9", col: 6, lane: 1, kind: "commit", state: "done", plan: "y" }], edges: [] },
+  { width: 1200, height: 200, plans: [{ topic: "y", state: "done", archived: "2026-01-01", tasks: [{ state: "done" }] }], topic: "y" });
+  assert.equal(one.labels.find((l) => l.y === y(1) - LABEL_H / 2)?.text, "Y 1/1 · THIS PLAN");
+}
+
+// overview.js: a code block that opens right after another closed is a block of its own, at its own indentation
+{
+  const md = (body) => taskSteps(body).map((s) => [s.done, s.md]);
+  assert.deepEqual(md("- [ ] one\n  ```\n  a\n  ```\n```\n- [ ] quoted\n```\n- [x] two"),
+    [[false, "- [ ] one\n  ```\n  a\n  ```"], [true, "- [x] two"]]);
+  // and the other way round: a block at the margin, then one under the step that follows it
+  assert.deepEqual(md("```\nx\n```\n- [ ] one\n  ```\n  a\n  ```\n  ~~~\n  b\n  ~~~"), [[false, "- [ ] one\n  ```\n  a\n  ```\n  ~~~\n  b\n  ~~~"]]);
+  const f = fences();
+  assert.deepEqual(["a", "```", "x", "```", "~~~", "y", "~~~", "b"].map((l) => [f(l), f.opens]),
+    [[false, false], [true, true], [true, false], [true, false], [true, true], [true, false], [true, false], [false, false]]);
+}
+
+// blocks.js: a block is changed when its limits changed, whatever kind of hunk did it
+{
+  const all = (d) => d.map((b) => `${b.kind}:${b.md}`);
+  // a hunk with new lines that cuts a block's end off: the new lines are another block's
+  let d = diffBlocks("p1\np2\n\nnext\n", "p1\n\nnew para\n\nnext\n", [{ old_start: 2, old_lines: 1, new_start: 2, new_lines: 2 }]);
+  assert.deepEqual(all(d), ["removed:p1\np2", "added:p1", "added:new para", "same:next"]);
+  // the same at a block's start
+  d = diffBlocks("prev\n\nb1\nb2\n", "prev\n\nNEW\n\nb2\n", [{ old_start: 3, old_lines: 1, new_start: 3, new_lines: 2 }]);
+  assert.deepEqual(all(d), ["same:prev", "removed:b1\nb2", "added:NEW", "added:b2"]);
+  // a blank line put into a paragraph makes two of it
+  d = diffBlocks("p0\np1\n", "p0\n\np1\n", [{ old_start: 1, old_lines: 0, new_start: 2, new_lines: 1 }]);
+  assert.deepEqual(all(d), ["removed:p0\np1", "added:p0", "added:p1"]);
+  // and the blank line between two paragraphs taken out makes one of them
+  d = diffBlocks("p0\n\np1\n\nend\n", "p0\np1\n\nend\n", [{ old_start: 2, old_lines: 1, new_start: 1, new_lines: 0 }]);
+  assert.deepEqual(all(d), ["removed:p0", "removed:p1", "added:p0\np1", "same:end"]);
+  // a deletion that cuts a block's end off and takes the next block with it: that block stays after it
+  d = diffBlocks("p0\np1\n\np2\n", "p0\n", [{ old_start: 2, old_lines: 3, new_start: 1, new_lines: 0 }]);
+  assert.deepEqual(all(d), ["removed:p0\np1", "added:p0", "removed:p2"]);
+  d = diffBlocks("p0\np1\n\np2\n\nend\n", "p0\n\nX\n\nend\n", [{ old_start: 2, old_lines: 3, new_start: 2, new_lines: 2 }]);
+  assert.deepEqual(all(d), ["removed:p0\np1", "added:p0", "removed:p2", "added:X", "same:end"]);
+  // hunks that do not fit the texts (an answer put together from two reads) mark more, never less
+  d = diffBlocks("one\n\ntwo\n", "one\n\nTWO\n\nthree\n", [{ old_start: 5, old_lines: 0, new_start: 5, new_lines: 1 }]);
+  assert.deepEqual(all(d), ["same:one", "removed:two", "added:TWO", "added:three"]);
+
+  // Random small documents against a line diff of their own: what reads as unchanged is exactly what was there
+  // before and still is, every other old block is struck once, and the working text's blocks all stand in order.
+  const hunksOf = (a, b) => { // the lines' longest common part, as git -U0 numbers what lies between
+    const n = a.length, m = b.length;
+    const L = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
+    for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = a[i] === b[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+    const out = [];
+    let i = 0, j = 0;
+    while (i < n || j < m) {
+      if (i < n && j < m && a[i] === b[j]) { i++; j++; continue; }
+      const i0 = i, j0 = j;
+      while (i < n && (j >= m || L[i + 1][j] >= L[i][j + 1]) && !(j < m && a[i] === b[j])) i++;
+      while (j < m && !(i < n && a[i] === b[j])) j++;
+      out.push({ old_start: i > i0 ? i0 + 1 : i0, old_lines: i - i0, new_start: j > j0 ? j0 + 1 : j0, new_lines: j - j0 });
+    }
+    return out;
+  };
+  const merges = (x, y, z) => { // is z made of x and y, each in its own order?
+    if (x.length + y.length !== z.length) return false;
+    let used = new Set([0]); // how many of x the first i of z can have taken
+    for (let i = 0; i < z.length; i++) {
+      const next = new Set();
+      for (const u of used) { if (x[u] === z[i]) next.add(u + 1); if (y[i - u] === z[i]) next.add(u); }
+      used = next;
+    }
+    return used.has(x.length);
+  };
+  let seed = 20261202;
+  const rnd = (k) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % k; };
+  const words = ["", "", "a", "b", "c d", "- x", "- y", "1. z", "# H", "## I", "```", "~~~"];
+  const doc = () => Array.from({ length: rnd(9) }, () => words[rnd(words.length)]);
+  let mixed = 0; // rounds with unchanged and struck blocks side by side: the case the rules are for
+  for (let round = 0; round < 800; round++) {
+    const a = doc();
+    const b = rnd(4) ? a.flatMap((l) => (rnd(5) === 0 ? [] : rnd(6) === 0 ? [l, words[rnd(words.length)]] : rnd(8) === 0 ? [words[rnd(words.length)]] : [l])) : doc();
+    const base = a.join("\n"), text = b.join("\n");
+    const hunks = hunksOf(a, b);
+    const got = diffBlocks(base, text, hunks);
+    const where = `base ${JSON.stringify(base)} text ${JSON.stringify(text)}`;
+    // the hunks are a diff of the two: the base with them applied is the text
+    const built = [];
+    let o = 1;
+    for (const h of hunks) {
+      for (const stop = h.old_lines ? h.old_start : h.old_start + 1; o < stop; o++) built.push(a[o - 1]);
+      const from = h.new_lines ? h.new_start - 1 : h.new_start;
+      built.push(...b.slice(from, from + h.new_lines));
+      o += h.old_lines;
+    }
+    for (; o <= a.length; o++) built.push(a[o - 1]);
+    assert.deepEqual(built, b, where);
+    if (hunks.length && got.some((x) => x.kind === "same") && got.some((x) => x.kind === "removed")) mixed++;
+    assert.deepEqual(got.filter((x) => x.kind !== "removed").map((x) => x.md), splitBlocks(text), where);
+    if (!hunks.length) { assert.ok(got.every((x) => x.kind === "same"), where); continue; }
+    // the base's blocks are the unchanged ones and the struck ones, each kind in its order, and no other
+    const struck = got.filter((x) => x.kind === "removed").map((x) => x.md);
+    const kept = got.filter((x) => x.kind === "same").map((x) => x.md);
+    assert.ok(merges(kept, struck, splitBlocks(base)), `kept ${JSON.stringify(kept)} struck ${JSON.stringify(struck)}: ${where}`);
+    // a block that reads as unchanged holds no line the diff added
+    const added = new Set(hunks.flatMap((h) => Array.from({ length: h.new_lines }, (_, q) => h.new_start + q)));
+    for (const x of got) if (x.kind === "same") for (let q = 0; q < x.md.split("\n").length; q++) assert.ok(!added.has(x.line + q), where);
+  }
+  assert.ok(mixed > 150, `only ${mixed} of 800 rounds had unchanged and struck blocks together`);
 }
 
 console.log("ok");

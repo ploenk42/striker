@@ -14,7 +14,8 @@ and what waits on you.
 - The **STRIKER** button in the sidebar switches between the board and the terminals. Its colour already tells you
   something: red and pulsing while a repo needs you (`02 NEED YOU`), gold otherwise (`02 REPOS`), orange while the
   board is shown (it then reads **TERMINALS**). When `striker serve` no longer answers it turns grey and reads
-  `STALE`: the counts are from before, and nobody knows whether a lead still waits.
+  `STALE`: the counts are from before, and nobody knows whether a lead still waits. It reads `STALE` too when
+  `striker serve` was not running when the app started; `SCANNING` only until the first ask has come back.
 - The **STRIKER** count in the status row at the bottom (`01 STRIKER`) opens the board as well. It counts the repos
   that need you (`STRIKER STALE` while `striker serve` does not answer).
 
@@ -35,7 +36,7 @@ rebuilding its reports); the first draw after that asks at once.
 | Part | Means | Click |
 | --- | --- | --- |
 | `STRIKER · FLEET OPERATIONS` | The board's title on the orange frame | – |
-| `SCAN <stardate>` | When `striker serve` last scanned the fleet. `· STALE` when that scan is more than a minute old or the last ask failed | – |
+| `SCAN <stardate>` | When `striker serve` last scanned the fleet. `· STALE` when that scan is more than a minute old or the last ask failed. `SCANNING` while the board waits for the ask it sends when it is opened | – |
 | **TALK TO STRIKER** | Striker's prompt | Gives the keyboard to Striker's prompt under the board (or, from elsewhere, goes to Striker's own pane) |
 | **TERMINALS** | Back to the terminals | Leaves the board |
 

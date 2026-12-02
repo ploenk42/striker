@@ -76,14 +76,14 @@ const press = (el, fn) => el.cursor_pointer().hover((s) => s.opacity(0.85)).on_c
 // coordinator's worktree, else a local lead's folder, else where the space was made.
 // A place is the top folder of the repo's worktree, not the folder a terminal happens to stand in: for a space
 // outside the fleet the path comes from its first terminal's cwd, and a `cd docs` there is still the same place
-// (the pick, the mode and the answers kept for it stay). `where` resolves as far as it can without asking git
-// (knownTop); the poll asks git for the raw folder (whereRaw, toplevel).
+// (the pick, the mode and the answers kept for it stay). `where` gives that top as far as git has named it
+// (knownTop) and the folder the space itself named (`raw`); the poll asks git for the raw folder (toplevel).
 function where() {
   return whereOf(spaces().find((x) => x.active));
 }
 function whereOf(s) {
   const r = whereRaw(s);
-  return r ? { ...r, cwd: knownTop(r.machine, r.cwd) } : null;
+  return r ? { ...r, raw: r.cwd, cwd: knownTop(r.machine, r.cwd) } : null;
 }
 function whereRaw(s) {
   if (!s) return null;
@@ -92,51 +92,88 @@ function whereRaw(s) {
   const r = repoPathFor(s, shared(FLEET_KEY)?.repos ?? [], leads, terms);
   return r ? { machine: r.machine ?? null, cwd: r.path, branch: s.branch ?? null } : null;
 }
-const samePlace = (v, w) => !!v && !!w && (v.machine ?? null) === w.machine && v.cwd === w.cwd;
+// Two folders are the same place when they have the same worktree top. Both sides go through what git has said
+// (knownTop), so it does not matter which spelling either was noted in: the folder a space named (`C:\Users\p\repo`,
+// `/repo/docs`) or the top git made of it (`C:/Users/p/repo`, `/repo`).
+const samePlace = (v, w) => !!v && !!w && (v.machine ?? null) === (w.machine ?? null) && v.cwd != null && w.cwd != null
+  && knownTop(v.machine ?? null, v.cwd) === knownTop(w.machine ?? null, w.cwd);
+// A place noted for later (a pick, a jump, the bottom field's terminal): the folder as the space named it. What
+// git makes of it may not be known yet when it is noted (a jump into a space the Bridge was never shown in), and a
+// guess noted now would stay a guess; samePlace finds the top once git has said it.
+const noted = (w) => ({ machine: w?.machine ?? null, cwd: w?.raw ?? w?.cwd ?? null });
 
-// A terminal may sit in a subfolder: Striker wants the worktree's top folder. What git answered is kept. A failed
-// ask (no repo there, the machine unreachable, the repo not readable yet) falls back to the folder as it is and is
-// asked again after TOP_RETRY: kept for good, one bad moment would hold until the app ends; not kept at all, a
-// folder without a repo would start git with every tick.
+// A terminal may sit in a subfolder, and a folder may be spelled another way than git spells it: Striker wants the
+// worktree's top folder as git names it. Git's answers are kept in shared state, so every copy of this mod (the
+// Bridge's, the bottom field's, the tab bar's, the board's) knows the same tops; only the Bridge's copy polls, and a
+// copy that knew less would look for a place's answers under another name than they are kept. An answer is
+// published before anything is kept under it.
+export const TOPS_KEY = "bridge.tops"; // { "<machine>|<folder>": top }, git's answers only
+const TOPS_MAX = 256;
+const topKey = (machine, cwd) => `${machine ?? ""}|${cwd}`;
+function publishTop(machine, cwd, top) {
+  const next = { ...(shared(TOPS_KEY) ?? {}), [topKey(machine, cwd)]: top, [topKey(machine, top)]: top };
+  const keys = Object.keys(next);
+  for (const k of keys.slice(0, Math.max(0, keys.length - TOPS_MAX))) delete next[k]; // the oldest go; they are asked again
+  setShared(TOPS_KEY, next);
+}
+
+// A failed ask (no repo there, the machine unreachable, the repo not readable yet) falls back to what is known
+// without git and is asked again after TOP_RETRY: kept for good, one bad moment would hold until the app ends; not
+// kept at all, a folder without a repo would start git with every tick.
 const TOP_RETRY = 30000;
-const tops = new Map(); // key → { top, until } (until: when a fallback is asked again; null: git's answer)
+const topRetry = new Map(); // key → when a failed ask is repeated
 async function toplevel(machine, cwd) {
-  const key = `${machine ?? ""}|${cwd}`;
-  const kept = tops.get(key);
-  if (kept && (kept.until === null || Date.now() < kept.until)) return kept.top;
+  const key = topKey(machine, cwd);
+  const known = shared(TOPS_KEY)?.[key];
+  if (known) return known;
+  if ((topRetry.get(key) ?? 0) > Date.now()) return knownTop(machine, cwd);
   try {
     const r = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on: machine, timeout: 10000 });
     if (r.code === 0 && r.stdout.trim()) {
       const top = r.stdout.trim();
-      tops.set(key, { top, until: null });
+      topRetry.delete(key);
+      publishTop(machine, cwd, top);
       return top;
     }
-  } catch { /* not git, or unreachable: ask with the folder as it is */ }
-  tops.set(key, { top: cwd, until: Date.now() + TOP_RETRY });
-  return cwd;
+  } catch { /* not git, or unreachable */ }
+  topRetry.set(key, Date.now() + TOP_RETRY);
+  return knownTop(machine, cwd);
 }
+// whether git itself named the top of this folder (else toplevel fell back)
+const gitNamed = (machine, cwd) => !!shared(TOPS_KEY)?.[topKey(machine, cwd)];
 
-// The worktree top of a folder as far as it is known without asking git: what toplevel() found for this very
-// folder, else the top git named that the folder lies in (the deepest one), else the folder itself.
+// The worktree top of a folder as far as it is known without asking git: what git answered for this very folder,
+// else the top git named that the folder lies in (the deepest one), else the folder itself. The middle case is a
+// guess for a folder git was not asked about yet: right for a subfolder, wrong for a worktree that lies inside
+// another checkout, until the poll has asked (within a tick).
 function knownTop(machine, cwd) {
-  const kept = tops.get(`${machine ?? ""}|${cwd}`);
-  if (kept) return kept.top;
-  return topOf(cwd, [...tops].filter(([k, v]) => v.until === null && k.startsWith(`${machine ?? ""}|`)).map(([, v]) => v.top));
+  const all = shared(TOPS_KEY) ?? {};
+  const exact = all[topKey(machine, cwd)];
+  if (exact) return exact;
+  const prefix = `${machine ?? ""}|`;
+  return topOf(cwd, Object.keys(all).filter((k) => k.startsWith(prefix)).map((k) => all[k]));
 }
 
-// Whether the worktree at `path` is the repo's main checkout (OVERVIEW is its default mode). null: git could not
-// be asked now (not kept: the next tick asks again, and nothing is decided on a guess).
-const mains = new Map();
+// Whether the worktree at `path` is the repo's main checkout (OVERVIEW is its default mode). null: git gave no
+// answer (it could not be asked, or it says there is no repo): nothing is decided on a guess, and the ask is
+// repeated after TOP_RETRY, not with every tick.
+const mains = new Map(); // key → true | false, git's answers
+const mainRetry = new Map(); // key → when a failed ask is repeated
 async function mainCheckout(machine, path) {
-  const key = `${machine ?? ""}|${path}`;
+  const key = topKey(machine, path);
   if (mains.has(key)) return mains.get(key);
+  if ((mainRetry.get(key) ?? 0) > Date.now()) return null;
   try {
     const r = await exec("git", ["rev-parse", "--git-common-dir"], { cwd: path, on: machine, timeout: 10000 });
-    if (r.code !== 0) return null;
-    const main = isMainCheckout(path, r.stdout);
-    mains.set(key, main);
-    return main;
-  } catch { return null; }
+    if (r.code === 0) {
+      const main = isMainCheckout(path, r.stdout);
+      mains.set(key, main);
+      mainRetry.delete(key);
+      return main;
+    }
+  } catch { /* not git, or unreachable */ }
+  mainRetry.set(key, Date.now() + TOP_RETRY);
+  return null;
 }
 
 // the person's pick for this place (PICK_KEY), and a change's plan from /repo's view (read from the main checkout;
@@ -228,7 +265,10 @@ let asking = 0; // when the running poll started; one at a time across this mod'
 const due = { space: { key: "", at: 0 }, repo: { key: "", at: 0 }, doc: { key: "", at: 0 }, overview: { key: "", at: 0 },
   toc: { key: "", at: 0 } };
 let lastMode = null; // the mode the last poll saw: SPEC asks /doc at once when it opens
-let lastPlace = null; // the place the last poll saw while the Bridge was shown
+let lastSeen = null; // where the last poll saw the Bridge: { machine, cwd } with the folder the space named
+// The place's mode is still to be set, once git says what kind of checkout it is: "default" (the Bridge came to
+// another place) or "first" (the first poll of a shown Bridge). null: set, or not this poll's to set.
+let modeDue = null;
 
 // Called every TICK by the Bridge's copy: does nothing while the Bridge is hidden; asks /space every 10 s and
 // /repo every 60 s, and at once when the shown place changed; in OVERVIEW mode also /overview every 10 s; in SPEC
@@ -252,7 +292,7 @@ const POLL_ERROR_KEY = "bridge.poll_error";
 // true when it polled (to the end, or it throws); false when there was nothing to do
 async function pollOnce() {
   let mode = shared(BRIDGE_KEY);
-  if (!mode) { lastMode = null; lastPlace = null; return false; }
+  if (!mode) { lastMode = null; lastSeen = null; modeDue = null; return false; }
   const raw = whereRaw(spaces().find((x) => x.active));
   if (!raw) return false;
   if (asking && Date.now() - asking < 30000) return false;
@@ -261,43 +301,47 @@ async function pollOnce() {
   try {
     // the place is the worktree's top, whatever folder of it the space's terminal stands in
     const path = await toplevel(raw.machine, raw.cwd);
-    const w = { ...raw, cwd: path };
-    const key = `${w.machine ?? ""}|${path}`;
+    const w = { ...raw, raw: raw.cwd, cwd: path };
+    const key = topKey(w.machine, path);
     const jump = shared(JUMP_KEY);
     const jumpedHere = samePlace(jump, w);
-    let decided = true; // false: git could not say what kind of checkout this is; the next tick decides
-    if (lastPlace !== null && lastPlace !== key) {
+    // Whether this is another place than the last poll saw is judged by what git has said by now: a folder git
+    // could not name a moment ago and names now is the same place, and its answers move to the name git gave it.
+    if (lastSeen !== null && !samePlace(lastSeen, w)) {
       // Another place: a pick belongs to the place it was made in, so it goes, and the mode becomes this place's
       // default. The exception is a jump (openPlace: a board entry or a PLAN ▸ opened this space at a document):
       // its pick and its mode stay. The jump's mark is used up either way.
       const keep = jumpedHere && pickFor(w);
-      const main = keep ? null : await mainCheckout(w.machine, path);
-      if (!keep && main === null) decided = false;
-      else {
-        if (jump) setShared(JUMP_KEY, null);
-        // a terminal the bottom field shows belongs to the place it was opened in (an agent of that place's
-        // plan), and so does the reading area's scroll position
-        const b = shared(BOTTOM_KEY);
-        if (b?.kind === "terminal" && !(b.cwd === w.cwd && (b.machine ?? null) === w.machine)) restoreBottom();
-        try { readerScroll?.scroll_to_item?.(0); } catch { /* no reading area in this copy */ }
-        if (!keep) {
-          if (shared(PICK_KEY)) setShared(PICK_KEY, null);
-          const want = defaultMode(main);
-          if (shared(CHOSEN_KEY)) setShared(CHOSEN_KEY, null);
-          if (shared(BRIDGE_KEY) === mode && want !== mode) { setShared(BRIDGE_KEY, want); mode = want; }
-        }
+      if (jump) setShared(JUMP_KEY, null);
+      // a terminal the bottom field shows belongs to the place it was opened in (an agent of that place's plan),
+      // and so does the reading area's scroll position
+      const b = shared(BOTTOM_KEY);
+      if (b?.kind === "terminal" && !samePlace(b, w)) restoreBottom();
+      try { readerScroll?.scroll_to_item?.(0); } catch { /* no reading area in this copy */ }
+      modeDue = null;
+      if (!keep) {
+        if (shared(PICK_KEY)) setShared(PICK_KEY, null);
+        if (shared(CHOSEN_KEY)) setShared(CHOSEN_KEY, null);
+        modeDue = "default";
       }
     } else if (jumpedHere) {
       setShared(JUMP_KEY, null); // arrived without a change of place (the Bridge was hidden, or it is this space)
-    } else if (lastPlace === null && !pickFor(w)) {
-      const main = await mainCheckout(w.machine, path);
-      if (main === null) decided = false;
-      else {
-        const want = firstMode(mode, main, !!shared(CHOSEN_KEY));
+    } else if (lastSeen === null && !pickFor(w)) {
+      modeDue = "first";
+    }
+    lastSeen = { machine: w.machine, cwd: raw.cwd };
+    // The mode waits for git's word on the checkout (nothing is decided on a guess); all that belongs to arriving
+    // at a place is done above without it. Where git named no top there is no repo to ask about, and mainCheckout
+    // itself repeats a failed ask only after TOP_RETRY: a folder without a repo costs no git call per tick.
+    if (modeDue) {
+      const main = gitNamed(raw.machine, raw.cwd) ? await mainCheckout(w.machine, path) : null;
+      if (main !== null) {
+        // a mode the person chose here while git was silent stays
+        const want = modeDue === "first" ? firstMode(mode, main, !!shared(CHOSEN_KEY)) : shared(CHOSEN_KEY) ? mode : defaultMode(main);
+        modeDue = null;
         if (shared(BRIDGE_KEY) === mode && want !== mode) { setShared(BRIDGE_KEY, want); mode = want; }
       }
     }
-    if (decided) lastPlace = key;
     const q = `machine=${encodeURIComponent(w.machine ?? "")}&path=${encodeURIComponent(path)}`;
     const now = Date.now();
     if (due.space.key !== key || now - due.space.at >= SPACE_POLL) {
@@ -306,7 +350,7 @@ async function pollOnce() {
     }
     if (due.repo.key !== key || now - due.repo.at >= REPO_POLL) {
       due.repo = { key, at: now };
-      // an ask that failed (striker serve restarting) is repeated soon, not a whole minute later
+      // an ask that got no answer (striker serve restarting) is repeated soon, not a whole minute later
       if (!await ask(REPO_KEY, `${BASE}/repo?${q}`, w, path)) due.repo.at = now - REPO_POLL + SPACE_POLL;
     }
     // /overview in every mode: OVERVIEW's rows, and for SPEC and PLAN the vision, its links and the capabilities
@@ -346,26 +390,29 @@ async function pollOnce() {
 }
 
 // One endpoint into shared state: { data, error, machine, cwd, path }. An error keeps the last good data
-// of the same place (and file), so the view can say "unreadable" over what it showed before. true: it answered
-// with data.
+// of the same place (and file), so the view can say "unreadable" over what it showed before. true: striker serve
+// answered, with data or with what is wrong with the place ("is not a git worktree" is an answer, as it is for
+// askToc); false: it did not answer, and asking again soon may.
 async function ask(key, url, w, path, extra = {}) {
   const prev = shared(key);
   const mine = samePlace(prev, w) && prev.file === extra.file ? { data: prev.data ?? null } : { data: null };
-  let next;
+  let next, answered = false;
   try {
     const r = await fetch(url);
     let body = null;
     try { body = await r.json(); } catch { /* unparsable body, handled below */ }
     if (!r.ok) next = { ...mine, error: `STRIKER SERVE ANSWERED ${r.status}` };
     else if (!body || typeof body !== "object") next = { ...mine, error: "STRIKER SERVE BAD ANSWER" };
-    else if (body.error) next = { ...mine, error: String(body.error) };
-    else next = { data: body, error: null };
+    else {
+      answered = true;
+      next = body.error ? { ...mine, error: String(body.error) } : { data: body, error: null };
+    }
   } catch {
     next = { ...mine, error: "STRIKER SERVE NOT RUNNING" };
   }
   next = { ...next, machine: w.machine, cwd: w.cwd, path, ...extra };
   if (JSON.stringify(next) !== JSON.stringify(prev ?? null)) setShared(key, next);
-  return !next.error;
+  return answered;
 }
 
 // --- actions ---------------------------------------------------------------------------------------
@@ -401,7 +448,7 @@ function goPlace(w, place) {
   }
   const was = pickFor(w);
   const moved = !was || !sameCtx(was.ctx ?? null, place.ctx) || (was.file ?? null) !== (place.file ?? null);
-  setShared(PICK_KEY, { machine: w.machine, cwd: w.cwd, ctx: place.ctx, file: place.file ?? null });
+  setShared(PICK_KEY, { ...noted(w), ctx: place.ctx, file: place.file ?? null });
   // another document starts at its top (the reading area keeps one scroll position for all of them)
   if (moved) { try { readerScroll?.scroll_to_item?.(0); } catch { /* no reading area in this copy */ } }
   showMode(place.mode);
@@ -419,7 +466,7 @@ export function openPlace(spaceId, place) {
   const w = whereOf(s);
   if (!s || !w || !place) return false;
   // the poll that sees the place change keeps a jump's pick and mode (pollOnce)
-  setShared(JUMP_KEY, { machine: w.machine, cwd: w.cwd });
+  setShared(JUMP_KEY, noted(w));
   run("space.select", { id: spaceId });
   goPlace(w, place);
   return true;
@@ -536,8 +583,7 @@ export function setLayout(next) {
 // What the bottom field shows: { kind: "repo" } or { kind: "terminal", address, label }. A terminal is kept with
 // the place it was opened in, so that it goes when the Bridge moves to another place.
 export function setBottom(next) {
-  const w = where();
-  const b = next?.kind === "terminal" && next.address ? { machine: w?.machine ?? null, cwd: w?.cwd ?? null, ...next } : { kind: "repo" };
+  const b = next?.kind === "terminal" && next.address ? { ...noted(where()), ...next } : { kind: "repo" };
   setShared(BOTTOM_KEY, b);
   swapBottom(b.kind === "terminal" ? { terminal: b.address } : BOTTOM_MOD);
 }
@@ -1059,8 +1105,8 @@ function contextView(place, w, scroll) {
       const c = { kind: "change", name };
       cross.push({ label: name, onClick: () => go({ mode: "spec", ctx: c, file: null }), pill: { word: "PLAN ▸", fn: () => go({ mode: "plan", ctx: c, file: null }) } });
     });
-    // an archive folder without a date has no path to read: listed, not pressable
-    cb.archived.forEach((a) => cross.push({ label: a.name, meta: a.date, dim: true, onClick: isArchiveDate(a.date)
+    // an archive folder without a date has no path to read and no date to show: listed, not pressable
+    cb.archived.forEach((a) => cross.push({ label: a.name, meta: isArchiveDate(a.date) ? a.date : "", dim: true, onClick: isArchiveDate(a.date)
       ? () => go({ mode: "spec", ctx: { kind: "change", name: a.name, archived: a.date }, file: null }) : null }));
     if (!cb.open.length && !cb.archived.length) cross.push({ label: "NO CHANGE TOUCHES IT", note: true });
   } else if (ctx?.kind === "change" && ctx.archived) {

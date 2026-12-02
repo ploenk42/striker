@@ -62,10 +62,11 @@ export function repoPathFor(space, statusRepos, localLeads = [], terms = []) {
   const own = machineOf(space.machine);
   const repos = Array.isArray(statusRepos) ? statusRepos : [];
   const named = repos.filter((r) => r && r.space && r.space === space.name && (r.space_path || r.path));
-  // An entry of another machine counts only for a space that is itself on another machine (hc may name that
-  // machine differently than the fleet does). A space on this computer that merely has the name of a remote
-  // repo's space (a local clone, which Herdr names after its folder) is not that repo's checkout.
-  const fleet = named.find((r) => machineOf(r.machine) === own) ?? (own ? named[0] : undefined);
+  // The entry on the space's own machine, else for a space on another machine an entry of another machine (hc
+  // may name that machine differently than the fleet does). Never across the line between this computer and the
+  // others: a space that merely has the name of another repo's space (a clone, which Herdr names after its
+  // folder) is not that repo's checkout, whichever side the clone is on.
+  const fleet = named.find((r) => machineOf(r.machine) === own) ?? (own ? named.find((r) => machineOf(r.machine) !== null) : undefined);
   if (fleet) return { path: fleet.space_path || fleet.path, machine: machineOf(fleet.machine) };
 
   for (const t of Array.isArray(terms) ? terms : []) {
