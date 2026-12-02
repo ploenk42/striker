@@ -123,6 +123,39 @@ func TestErrorKindAndUnreached(t *testing.T) {
 	}
 }
 
+// Gone takes hc's word that a terminal is no more: "finished" always, "not_found" only from an hc that has a
+// line to the terminal's machine (asked of hc machine ls for a terminal on another machine).
+func TestGone(t *testing.T) {
+	hcErr := func(kind string) error {
+		return &ExecError{Args: []string{"send"}, Err: errors.New("exit status 3"), Stderr: `{"error":{"kind":"` + kind + `","message":"x"}}` + "\n"}
+	}
+	up := `{"machines":[{"name":"remote1","state":"connected"}]}`
+	cut := `{"machines":[{"name":"remote1","state":"unreachable"}]}`
+	for _, tc := range []struct {
+		addr     string
+		err      error
+		machines string
+		machErr  error
+		gone     bool
+	}{
+		{"t2", hcErr("finished"), "", nil, true},
+		{"remote1/t2", hcErr("finished"), cut, nil, true},
+		{"t2", hcErr("not_found"), "", nil, true},
+		{"remote1/t2", hcErr("not_found"), up, nil, true},
+		{"remote1/t2", hcErr("not_found"), cut, nil, false},
+		{"remote1/t2", hcErr("not_found"), "", errors.New("hc down"), false},
+		{"remote1/t2", hcErr("unavailable"), up, nil, false},
+		{"t2", hcErr("blocked"), "", nil, false},
+		{"t2", errors.New("boom"), "", nil, false},
+		{"t2", nil, "", nil, false},
+	} {
+		f := &fake{out: tc.machines, err: tc.machErr}
+		if got := (Client{R: f}).Gone(tc.addr, tc.err); got != tc.gone {
+			t.Errorf("Gone(%s, %v) with machines %s = %v", tc.addr, tc.err, tc.machines, got)
+		}
+	}
+}
+
 // Trimmed from real `hc get t1 --json` output.
 const getSample = `{"address":"t1","cwd":"/Users/you","labels":{"herdr.seen":"0","herdr.space":"sp5e038549d2da6239a315a146a2cb9545","herdr.tab":"tb12bff785b3e63d9afec54c5f37a01145","where":"gamma / 1"},"state":"live","status":null,"status_ms":null}`
 

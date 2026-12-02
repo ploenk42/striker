@@ -12,7 +12,7 @@ import (
 
 // The two calls of the tracked check, up to the file's name.
 const (
-	lsFiles   = "--literal-pathspecs ls-files -s -z --error-unmatch -- "
+	lsFiles   = "--literal-pathspecs ls-files -s -v -z --error-unmatch -- "
 	diffFiles = "--literal-pathspecs diff-files --raw -z -- "
 )
 
@@ -31,21 +31,29 @@ func (confGit) Git(dir string, args ...string) ([]byte, error) {
 		}
 		return nil, errors.New("not a git repository")
 	case k == lsFiles+"docs/a.md":
-		return []byte("100644 0123456789abcdef 0\tdocs/a.md\x00"), nil
+		return []byte("H 100644 0123456789abcdef 0\tdocs/a.md\x00"), nil
 	case k == lsFiles+"docs/link.md":
-		return []byte("120000 0123456789abcdef 0\tdocs/link.md\x00"), nil
+		return []byte("H 120000 0123456789abcdef 0\tdocs/link.md\x00"), nil
 	case k == lsFiles+"docs/swapped.md": // a plain file in the index, a link in the working tree
-		return []byte("100644 0123456789abcdef 0\tdocs/swapped.md\x00"), nil
+		return []byte("H 100644 0123456789abcdef 0\tdocs/swapped.md\x00"), nil
+	case k == lsFiles+"docs/under-link.md": // its folder is a link in the working tree: git sees the file gone
+		return []byte("H 100644 0123456789abcdef 0\tdocs/under-link.md\x00"), nil
+	case k == lsFiles+"docs/unchanged.md": // assume-unchanged: git does not look at the working file
+		return []byte("h 100644 0123456789abcdef 0\tdocs/unchanged.md\x00"), nil
+	case k == lsFiles+"docs/skipped.md": // skip-worktree: neither
+		return []byte("S 100644 0123456789abcdef 0\tdocs/skipped.md\x00"), nil
 	case k == lsFiles+"docs": // a folder: git lists what is in it
-		return []byte("100644 0123456789abcdef 0\tdocs/a.md\x00120000 0123456789abcdef 0\tdocs/link.md\x00"), nil
+		return []byte("H 100644 0123456789abcdef 0\tdocs/a.md\x00H 120000 0123456789abcdef 0\tdocs/link.md\x00"), nil
 	case k == lsFiles+"docs/merge.md": // unresolved: three stages of the one file
-		return []byte("100644 01 1\tdocs/merge.md\x00100644 02 2\tdocs/merge.md\x00100644 03 3\tdocs/merge.md\x00"), nil
+		return []byte("M 100644 01 1\tdocs/merge.md\x00M 100644 02 2\tdocs/merge.md\x00M 100644 03 3\tdocs/merge.md\x00"), nil
 	case strings.HasPrefix(k, lsFiles):
 		return nil, errors.New("pathspec did not match")
 	case k == diffFiles+"docs/swapped.md":
 		return []byte(":100644 120000 0123456789abcdef 0000000000000000 T\x00docs/swapped.md\x00"), nil
-	case k == diffFiles+"docs/merge.md":
-		return []byte(":100644 100644 0123456789abcdef 0000000000000000 M\x00docs/merge.md\x00"), nil
+	case k == diffFiles+"docs/under-link.md":
+		return []byte(":100644 000000 0123456789abcdef 0000000000000000 D\x00docs/under-link.md\x00"), nil
+	case k == diffFiles+"docs/merge.md": // the working file's mode first, then the comparison with stage 2
+		return []byte(":000000 100644 0000000000000000 0000000000000000 U\x00docs/merge.md\x00:100644 100644 0123456789abcdef 0000000000000000 M\x00docs/merge.md\x00"), nil
 	case strings.HasPrefix(k, diffFiles):
 		return nil, nil // the working file is as the index has it
 	case strings.HasPrefix(k, "show HEAD:"):
@@ -76,6 +84,9 @@ func TestDocConfinement(t *testing.T) {
 		"/doc?path=/r&file=docs/untracked.md",
 		"/doc?path=/r&file=docs/link.md", // a tracked link: reading it would read what it points at
 		"/doc?path=/r&file=docs/swapped.md",
+		"/doc?path=/r&file=docs/under-link.md",
+		"/doc?path=/r&file=docs/unchanged.md",
+		"/doc?path=/r&file=docs/skipped.md",
 		"/doc?path=/r/sub&file=docs/a.md",
 		"/doc?path=/nowhere&file=docs/a.md",
 	}
@@ -85,8 +96,9 @@ func TestDocConfinement(t *testing.T) {
 			t.Errorf("%s: accepted: %d %s", u, code, body)
 		}
 	}
-	for _, f := range []string{"docs/link.md", "docs/swapped.md"} {
-		if _, body := rec("/doc?path=/r&file=" + f); !strings.Contains(body, "not a plain file") {
+	for f, why := range map[string]string{"docs/link.md": "not a plain file", "docs/swapped.md": "not a plain file",
+		"docs/under-link.md": "not in the working tree", "docs/unchanged.md": "assume-unchanged", "docs/skipped.md": "skip-worktree"} {
+		if _, body := rec("/doc?path=/r&file=" + f); !strings.Contains(body, why) {
 			t.Errorf("%s: %s", f, body)
 		}
 	}

@@ -53,6 +53,26 @@ func TestBaseline(t *testing.T) {
 		t.Fatalf("the old request is still handled: %+v %+v", keep, drop)
 	}
 
+	// a relay before this one could not read a number as id: its mark says nothing of such requests, so the
+	// baseline is made once more; what that relay recorded stays as it is
+	f.out["file read --on remote1 /var/lib/striker/status/alpha.json"] = `{"requests":[{"id":7,"do":"start-coordinator","change":"rb"},
+		{"id":"c-done","do":"start-coordinator","change":"done"}]}`
+	up := newLedger(t)
+	up.Put("!baseline|remote1", Entry{Outcome: "baseline"})
+	up.Put("remote1|alpha.json|c-done", Entry{Outcome: "started remote1/t2b", Address: "remote1/t2b"})
+	if ready, held, err := Baseline(hc.Client{R: f}, testFleet, up, now, nil); err != nil || !ready["remote1"] || len(held) != 0 {
+		t.Fatalf("after an update: ready %v held %v err %v", ready, held, err)
+	}
+	if e := saved(t, up, "remote1|alpha.json|7"); e.Outcome != baselineText {
+		t.Errorf("an old request only this relay can read: %+v", e)
+	}
+	if e := saved(t, up, "remote1|alpha.json|c-done"); e.Outcome != "started remote1/t2b" {
+		t.Errorf("a request that was carried out was touched: %+v", e)
+	}
+	if up.Has("!baseline|remote1") || !up.Has(baselineKey+"remote1") {
+		t.Errorf("marks after the update: %v", up.Snapshot())
+	}
+
 	// a machine that does not answer, or a file hc could not fetch (the line went, the call timed out): not
 	// ready, nothing marked or recorded, asked again, and the reason is given
 	const alphaFile = "file read --on remote1 /var/lib/striker/status/alpha.json"

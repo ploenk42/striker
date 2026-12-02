@@ -114,16 +114,21 @@ started, nothing is recorded and the next tick tries again. That is the case whe
 whether the coordinator runs, when hc has no line to the machine (it then lists none of that machine's
 terminals, which is no word that none runs), or when hc loses the machine or times out while Striker looks for
 the worktree, reads the change or looks at the agent. The id is not used up by a fault the requester did not
-cause. This goes on for ten minutes; a fault that stays that long is recorded and answered like any other.
+cause. This goes on for ten minutes and six tries at least (while the machine is away, no file of it is read and
+the request is not tried, so time alone would end it at the first try after the machine is back); a fault that
+stays that long is recorded and answered like any other.
 Otherwise the agent decides whether to try again with a new id.
 
 A status file counts however old it is: a request written on Friday is carried out on Monday. (Before, a file
 not changed for a day was no longer read.) So that this step does not carry out what lay around unseen, the
 relay looks through each machine's files older than a day once, before it first handles that machine's requests:
 a request there that the ledger does not know is recorded as
-`error älter als ein Tag, als das Relay zum ersten Mal alle Dateien las; nicht ausgeführt` ("older than a day when
-the relay first read all files; not carried out") and left alone. The ledger notes that under
-`!baseline|<machine>`. Until then the machine's requests wait, and the log of `striker serve` says why
+`error älter als ein Tag, als das Relay sie zum ersten Mal lesen konnte; nicht ausgeführt` ("older than a day when
+the relay could first read it; not carried out") and left alone. The ledger notes that under
+`!baseline2|<machine>`. The number goes up whenever the relay begins to read requests an older one could not (since
+`!baseline2`: a number as id, keys in any case): the older relay recorded none of those, so a relay that finds no
+mark of its own number looks through the old files once more, and the older mark is dropped. Until then the
+machine's requests wait, and the log of `striker serve` says why
 (`relay: Anfragen von <machine> warten: …`, once an hour): the machine does not answer, or one of the old files
 could not be fetched. An old file that hc reached but could not read (no permission, no text) does not hold the
 machine up; it is named in the log and skipped, since the relay cannot read its requests in any later tick
@@ -141,7 +146,8 @@ Striker answers the requester in its terminal, with `striker send` semantics (qu
 ledger. Gone means that hc lists the machine's terminals and the requester is not among them; while hc has no
 line to the machine, nobody counts as gone. An answer that does not get through (hc fails, or the requester sits
 in front of a dialog and takes no message) is sent again with every tick until it arrives, for up to an hour,
-and for up to a day while hc does not reach the requester's machine. The texts are German, as in the code, with
+and for up to a day while hc does not reach the requester's machine. The hour counts from when hc last did not
+reach the machine: a requester whose machine was away is given its hour once the line is back. The texts are German, as in the code, with
 the English beside them:
 
 | Case | Message | English |
@@ -149,6 +155,8 @@ the English beside them:
 | coordinator started | `[Striker] Anfrage <id>: Koordinator für <change> läuft als <address>.` | request `<id>`: coordinator for `<change>` runs as `<address>`. |
 | coordinator started in front of a dialog | `[Striker] Anfrage <id>: Koordinator für <change> läuft als <address>, wartet aber noch auf eine Eingabe des Menschen (Status <state>). Striker schickt ihm die Einweisung, sobald er bereit ist.` | … runs as `<address>` but still waits for input from the human (the folder's trust question, a login). Striker sends its brief once it is ready. |
 | coordinator started, hc failed before the brief arrived | `[Striker] Anfrage <id>: Koordinator für <change> läuft als <address>; die Einweisung kam noch nicht an, Striker schickt sie nach.` | … runs as `<address>`; the brief has not arrived yet, Striker sends it later (with a tick, once the coordinator is ready, for up to a day). |
+| a coordinator waiting for its brief ended | `[Striker] Anfrage <id>: Der Koordinator <address> ist beendet, bevor er seine Einweisung bekam; für <change> läuft keiner.` | coordinator `<address>` ended before it got its brief; none runs for `<change>`. Also when another terminal has its address now. |
+| a coordinator waiting for its brief was not ready within a day | `[Striker] Anfrage <id>: Der Koordinator <address> wurde in 24 Stunden nicht bereit (…); Striker schickt ihm die Einweisung nicht mehr.` | … was not ready within 24 hours (it still waits for input or works); Striker no longer sends it the brief. |
 | task agent started | `[Striker] Anfrage <id>: <role>-<task> läuft als <address>.` | request `<id>`: `<role>-<task>` runs as `<address>`. |
 | text sent | `[Striker] Anfrage <id>: an <name> (<address>) geschickt.` | request `<id>`: sent to `<name>` (`<address>`). |
 | refused or failed | `[Striker] Anfrage <id> abgelehnt: <reason>.` | request `<id>` refused: `<reason>`. |
@@ -178,6 +186,8 @@ and from carrying it out, for example:
 - `für <change> laufen schon <n> Task-Agents (höchstens 12); warte, bis einer fertig ist` (twelve task agents
   of the change run already)
 - `hc run scheiterte: …` (hc run failed: …; the message names the call, not the prompt it carried)
+- `Der Koordinator <address> endete gleich nach dem Start (<why>); für '<change>' läuft keiner` (the coordinator
+  ended right after the start, why as hc gives it: `exited`, `killed`, …; none runs for the change)
 
 A status file that belongs to no relayed fleet repo gets a ledger entry
 (`kein weitergeleitetes Fleet-Repo <repo> auf <machine>`, "no relayed fleet repo `<repo>` on `<machine>`") but
@@ -207,6 +217,8 @@ and tells the coordinator:
   only after the agent was seen in another state. The coordinator decides, or puts it into its `needs_you` for
   the human, who answers in the agent's terminal. The notice has to arrive, because the agent stays blocked
   until someone answers: one that did not get through is sent again, with growing pauses, for up to a day.
+  When the notice finds no coordinator (its terminal ended), the watch ends: nobody is left to answer the agent
+  or to hear of it. The same holds for the notice about a turn that does not begin.
 - **After a `send`:** `hc wait` answers a done agent at once with its current turn. Striker waits until the turn
   is higher than the one it delivered, then delivers the new answer. Only the agent's own turns count: what an
   earlier agent at the same address had delivered does not make this one's first result look old.

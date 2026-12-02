@@ -176,7 +176,14 @@ type Info struct {
 		Msg   string `json:"msg"`
 	} `json:"status"`
 	StatusMs *int64 `json:"status_ms"`
+	// State is "live" or "finished": hc get answers for a terminal whose program has ended too, and Reason
+	// says why it ended (exited, killed, …).
+	State  string `json:"state"`
+	Reason string `json:"reason"`
 }
+
+// Finished reports whether the terminal's program has ended: it takes no message any more.
+func (i Info) Finished() bool { return i.State == "finished" }
 
 // IsLocal reports whether addr is on this machine (no machine prefix).
 func IsLocal(addr string) bool { return !strings.Contains(addr, "/") }
@@ -302,6 +309,28 @@ func Unreached(err error) bool {
 	}
 	var ce *CutError
 	return errors.As(err, &ce) || ErrorKind(err) == "unavailable"
+}
+
+// Gone reports whether err is hc's word that the terminal at addr is no more: its program ended ("finished",
+// which hc send and the like answer for such a terminal), or no terminal is there ("not_found") and hc has a line
+// to addr's machine. Without that line the word says nothing: hc lists none of the terminals of a machine it does
+// not reach, and whether it would still find one of them is not known. So "not found" for a terminal on another
+// machine counts only while hc names that machine as connected; if hc cannot say that either, the terminal is not
+// taken for gone.
+func (c Client) Gone(addr string, err error) bool {
+	switch ErrorKind(err) {
+	case "finished":
+		return true
+	case "not_found":
+	default:
+		return false
+	}
+	m, _, remote := strings.Cut(addr, "/")
+	if !remote {
+		return true
+	}
+	ms, err := c.Machines()
+	return err == nil && !Cut(ms, m)
 }
 
 func (c Client) Get(addr string) (Info, error) {

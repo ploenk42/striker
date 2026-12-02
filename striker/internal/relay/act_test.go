@@ -168,19 +168,47 @@ func TestStartCoordinatorBriefFollows(t *testing.T) {
 		t.Fatalf("sends %q entry %+v", s, saved(t, l, key))
 	}
 
-	// another terminal has the address now, or the coordinator is gone: no brief
+	// another terminal has the address now, or the coordinator is gone or its program ended (before the get, or
+	// between the get and the brief): no brief, and the lead, told that the brief would follow, hears that it will not
 	f.out["machine ls --json"] = machinesUp
+	f.prefixOK = "send remote1/t1 [Striker] Anfrage c-rb: Der Koordinator remote1/t2b ist beendet, bevor er seine Einweisung bekam; für rb läuft keiner."
+	f.out["send remote1/t2b Brief alpha rb"] = func() (string, error) {
+		if get, _ := f.out["get remote1/t2b --json"].(string); strings.Contains(get, `"idle"`) {
+			return "", hcSays("finished", "send", "remote1/t2b")
+		}
+		return "", nil
+	}
 	for name, get := range map[string]any{
-		"a shell":     `{"address":"remote1/t2b","labels":{},"status":{"state":"idle"}}`,
-		"another":     `{"address":"remote1/t2b","labels":{"striker.coordinator":"omega","striker.repo":"alpha"}}`,
-		"no terminal": noTerminal("get", "remote1/t2b"),
+		"a shell":                `{"address":"remote1/t2b","labels":{},"status":{"state":"idle"}}`,
+		"another":                `{"address":"remote1/t2b","labels":{"striker.coordinator":"omega","striker.repo":"alpha"}}`,
+		"no terminal":            noTerminal("get", "remote1/t2b"),
+		"ended":                  `{"address":"remote1/t2b","state":"finished","reason":"exited","labels":{"striker.coordinator":"rb","striker.repo":"alpha"},"status":null}`,
+		"ended before the brief": strings.Replace(coordT2b, "%s", "idle", 1),
 	} {
 		l.Put(key, Entry{At: time.Now(), Outcome: "started remote1/t2b", Address: "remote1/t2b", Brief: "rb"})
 		f.out["get remote1/t2b --json"] = get
 		n := len(f.sends())
-		if err := Briefs(c, testFleet, briefs, l, nil); err != nil || len(f.sends()) != n || saved(t, l, key).Brief != "" {
-			t.Errorf("%s: %v, sends %q, entry %+v", name, err, f.sends()[n:], saved(t, l, key))
+		if err := Briefs(c, testFleet, briefs, l, nil); err != nil || saved(t, l, key).Brief != "" || saved(t, l, key).Answer != "" {
+			t.Errorf("%s: %v, entry %+v", name, err, saved(t, l, key))
 		}
+		var told []string
+		for _, s := range f.sends()[n:] {
+			if strings.HasPrefix(s, "send remote1/t1 ") {
+				told = append(told, s)
+			}
+		}
+		if len(told) != 1 || !strings.HasPrefix(told[0], f.prefixOK) {
+			t.Errorf("%s: the lead was told %q", name, told)
+		}
+	}
+	// a day not ready: no brief any more, and the lead hears so
+	f.out["get remote1/t2b --json"] = strings.Replace(coordT2b, "%s", "blocked", 1)
+	f.prefixOK = "send remote1/t1 [Striker] Anfrage c-rb: Der Koordinator remote1/t2b wurde in 24 Stunden nicht bereit"
+	l.Put(key, Entry{At: time.Now().Add(-briefFor), Outcome: "started remote1/t2b", Address: "remote1/t2b", Brief: "rb"})
+	n := len(f.sends())
+	if err := Briefs(c, testFleet, briefs, l, nil); err != nil || saved(t, l, key).Brief != "" || saved(t, l, key).Answer != "" ||
+		len(f.sends()) != n+1 || !strings.HasPrefix(f.sends()[n], f.prefixOK) {
+		t.Errorf("a day not ready: %v, entry %+v, sends %q", err, saved(t, l, key), f.sends()[n:])
 	}
 
 	// "no terminal" from an hc that has no line to the machine says nothing: the brief stays owed
@@ -195,6 +223,63 @@ func TestStartCoordinatorBriefFollows(t *testing.T) {
 			t.Errorf("%s: the brief was given up: %v %+v", name, err, saved(t, l, key))
 		}
 	}
+}
+
+// The coordinator's program ended right after it was started (Claude did not start for the fleet user, a crash
+// at the start). hc did not fail: it answers for the finished terminal, or, where the host takes such a terminal
+// away, says there is none; a brief to it is refused as "finished". None of that is "it runs, the brief follows":
+// the request is refused with the reason, and no brief is owed to a terminal that takes none.
+func TestStartCoordinatorThatEndedAtOnce(t *testing.T) {
+	const idle = `{"address":"remote1/t2b","labels":{"striker.coordinator":"rb","striker.repo":"alpha"},"status":{"state":"idle"}}`
+	for name, tc := range map[string]struct {
+		hc  map[string]any
+		why string
+	}{
+		"hc get says finished": {map[string]any{"get remote1/t2b --json": `{"address":"remote1/t2b","state":"finished","exit_code":127,"reason":"exited","labels":{"striker.coordinator":"rb","striker.repo":"alpha"},"status":null}`}, " (exited)"},
+		"hc get finds none":    {map[string]any{"get remote1/t2b --json": noTerminal("get", "remote1/t2b")}, ""},
+		"the brief is refused": {map[string]any{"get remote1/t2b --json": idle, "send remote1/t2b Brief alpha rb": hcSays("finished", "send", "remote1/t2b")}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			briefs := t.TempDir()
+			if err := os.WriteFile(filepath.Join(briefs, "coordinator.md"), []byte("Brief {repo} {change}\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			out := worktreeOut()
+			for k, v := range map[string]any{
+				"ls --label striker.coordinator=rb --json": `{"terminals":[],"machines":[{"name":"remote1","state":"connected"}]}`,
+				"label remote1/t2b striker.repo=alpha":     "",
+				"label remote1/t2b striker.coordinator=rb": "",
+				"wait remote1/t2b --timeout 90":            "",
+				"ls --label striker.lead=alpha --json":     `{"terminals":[{"address":"remote1/t1"}],"machines":[{"name":"remote1","state":"connected"}]}`,
+				"machine ls --json":                        machinesUp,
+			} {
+				out[k] = v
+			}
+			for k, v := range tc.hc {
+				out[k] = v
+			}
+			want := "Anfrage c-rb abgelehnt: Der Koordinator remote1/t2b endete gleich nach dem Start" + tc.why + "; für 'rb' läuft keiner."
+			f := &fakeHC{out: out, prefixOK: "send remote1/t1 [Striker] " + want}
+			c := hc.Client{R: f}
+			l := newLedger(t)
+			if err := Act(c, (&fakeHerdr{}).run, testFleet, briefs, l, leadFile, Request{ID: "c-rb", Do: "start-coordinator", Change: "rb"}); err != nil {
+				t.Fatal(err)
+			}
+			key := leadFile.Key("c-rb")
+			if e := saved(t, l, key); !strings.HasPrefix(e.Outcome, "error Der Koordinator remote1/t2b endete") || e.Brief != "" || e.Answer != "" {
+				t.Fatalf("entry %+v (sends %q)", e, f.sends())
+			}
+			n := len(f.sends())
+			if err := Briefs(c, testFleet, briefs, l, nil); err != nil || len(f.sends()) != n {
+				t.Errorf("Briefs: %v, sends %q", err, f.sends()[n:])
+			}
+		})
+	}
+}
+
+// hcSays is a failed hc call that carries hc's own word of that kind.
+func hcSays(kind string, args ...string) error {
+	return &hc.ExecError{Args: args, Err: errors.New("exit status 1"), Stderr: `{"error":{"kind":"` + kind + `","message":"` + kind + `"}}` + "\n"}
 }
 
 // hc fails right after the coordinator was started and labelled (it cannot look at it, or the brief does not
@@ -434,6 +519,37 @@ func TestAnswerIsRepeatedUntilItArrives(t *testing.T) {
 	}
 }
 
+// The hour for a requester that takes no message counts from when its machine was last out of reach: after a
+// cut of more than an hour the first try that reaches the machine and finds the lead in front of a dialog is not
+// the answer's end.
+func TestAnswerHourCountsFromTheLineComingBack(t *testing.T) {
+	l := newLedger(t)
+	key := leadFile.Key("a")
+	l.Put(key, Entry{At: time.Now().Add(-2 * time.Hour), Outcome: "started remote1/t2b", Answer: "Anfrage a: x"})
+	if err := l.Save(); err != nil {
+		t.Fatal(err)
+	}
+	const ls = "ls --label striker.lead=alpha --json"
+	f := &fakeHC{out: map[string]any{
+		ls:                                       `{"terminals":[],"machines":[{"name":"remote1","state":"unreachable"}]}`,
+		"send remote1/t1 [Striker] Anfrage a: x": hcSays("blocked", "send", "remote1/t1"),
+	}}
+	c := hc.Client{R: f}
+	if err := Answer(c, l); err != nil || saved(t, l, key).Answer == "" || saved(t, l, key).Unreached == nil {
+		t.Fatalf("while the machine is cut: %v %+v", err, saved(t, l, key))
+	}
+	// the line is back, the lead sits in front of a dialog: kept, the hour has only begun
+	f.out[ls] = `{"terminals":[{"address":"remote1/t1"}],"machines":[{"name":"remote1","state":"connected"}]}`
+	if err := Answer(c, l); err != nil || saved(t, l, key).Answer == "" || len(f.sends()) != 1 {
+		t.Fatalf("given up at the first try after the line came back: %v %+v (sends %q)", err, saved(t, l, key), f.sends())
+	}
+	// an hour later still blocked: given up
+	l.Update(key, func(e *Entry) { back := time.Now().Add(-answerFor); e.Unreached = &back })
+	if err := Answer(c, l); err != nil || saved(t, l, key).Answer != "" || saved(t, l, key).Unreached != nil {
+		t.Fatalf("an hour after the line came back: %v %+v", err, saved(t, l, key))
+	}
+}
+
 // When hc cannot even say whether the coordinator runs, the request is not used up: nothing is recorded and a
 // later tick carries it out.
 func TestActTriesAgainWhenHCFails(t *testing.T) {
@@ -459,10 +575,16 @@ func TestActTriesAgainWhenHCFails(t *testing.T) {
 		t.Fatalf("recorded although hc failed: %v %+v", err, l.Snapshot())
 	}
 
-	// not for ever: a failure that stays for retryFor is recorded and answered like any other
+	// not for ever: a failure that stays for retryFor, over retryTries tries at least, is recorded and answered
+	// like any other. Time alone is not enough: while the machine was away the request was not tried at all.
 	l.mu.Lock()
-	l.tries[coordFile.Key(r.ID)] = time.Now().Add(-retryFor - time.Second)
+	l.tries[coordFile.Key(r.ID)] = try{first: time.Now().Add(-retryFor - time.Second), n: 2}
 	l.mu.Unlock()
+	for n := 3; n < retryTries; n++ {
+		if err := Act(hc.Client{R: f}, (&fakeHerdr{}).run, testFleet, t.TempDir(), l, coordFile, r); err != nil || l.Has(coordFile.Key(r.ID)) {
+			t.Fatalf("given up at try %d, after retryFor but before retryTries: %v %+v", n, err, l.Snapshot())
+		}
+	}
 	f.prefixOK = "send remote1/t2b [Striker] Anfrage 2.3-impl-1 abgelehnt: Task-Agents von rb nicht lesbar"
 	if err := Act(hc.Client{R: f}, (&fakeHerdr{}).run, testFleet, t.TempDir(), l, coordFile, r); err != nil {
 		t.Fatal(err)
@@ -635,12 +757,17 @@ func TestResumedAnswerOutlivesAFailedTry(t *testing.T) {
 	if e := saved(t, l, key); e.Answer == "" || time.Since(e.At) > time.Minute {
 		t.Fatalf("after Resume: %+v", e)
 	}
-	f := &fakeHC{out: map[string]any{"ls --label striker.lead=alpha --json": lost("ls")}}
+	// the lead is there and sits in front of a dialog: that is the hour's limit, which a time taken from when the
+	// request was begun would have used up long ago
+	f := &fakeHC{out: map[string]any{
+		"ls --label striker.lead=alpha --json":                 `{"terminals":[{"address":"remote1/t1"}]}`,
+		"send remote1/t1 [Striker] " + saved(t, l, key).Answer: hcSays("blocked", "send", "remote1/t1"),
+	}}
 	if err := Answer(hc.Client{R: f}, l); err != nil {
 		t.Fatal(err)
 	}
-	if e := saved(t, l, key); e.Answer == "" {
-		t.Fatalf("the answer was dropped after one failed try: %+v", e)
+	if e := saved(t, l, key); e.Answer == "" || len(f.sends()) != 1 {
+		t.Fatalf("the answer was dropped after one failed try: %+v (sends %q)", e, f.sends())
 	}
 }
 

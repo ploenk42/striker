@@ -271,22 +271,29 @@ func (s real) tracked(machine string, r gitrepo.Repo, rel string) error {
 	if _, ok := s.memo.get(k); ok {
 		return nil
 	}
-	out, err := r.R.Git(r.Dir, "--literal-pathspecs", "ls-files", "-s", "-z", "--error-unmatch", "--", rel)
+	out, err := r.R.Git(r.Dir, "--literal-pathspecs", "ls-files", "-s", "-v", "-z", "--error-unmatch", "--", rel)
 	if err != nil {
 		return fmt.Errorf("%s is not tracked", rel)
 	}
 	n := 0
-	// "<mode> <object> <stage>\t<path>" each, more than one while a merge is unresolved; with -z the path is
-	// not quoted, so it is rel or it is another file (rel named a folder)
+	// "<tag> <mode> <object> <stage>\t<path>" each, more than one while a merge is unresolved; with -z the path
+	// is not quoted, so it is rel or it is another file (rel named a folder)
 	for _, e := range strings.Split(string(out), "\x00") {
 		if e == "" {
 			continue
 		}
 		meta, name, ok := strings.Cut(e, "\t")
-		if !ok || name != rel {
+		f := strings.Fields(meta)
+		if !ok || name != rel || len(f) != 4 {
 			return fmt.Errorf("%s is not tracked", rel)
 		}
-		if mode, _, _ := strings.Cut(meta, " "); !plainMode(mode) {
+		// H is a tracked file, M one of an unresolved merge. S (skip-worktree) and a lower-case tag
+		// (assume-unchanged) mark an entry git does not compare with the working tree: the check below would not
+		// see a link there.
+		if f[0] != "H" && f[0] != "M" {
+			return fmt.Errorf("%s is marked for git not to look at (assume-unchanged or skip-worktree)", rel)
+		}
+		if !plainMode(f[1]) {
 			return fmt.Errorf("%s is not a plain file", rel)
 		}
 		n++
@@ -295,13 +302,20 @@ func (s real) tracked(machine string, r gitrepo.Repo, rel string) error {
 		return fmt.Errorf("%s is not tracked", rel)
 	}
 	// The index says what was staged; what is read is the working tree. A file replaced there by a link since
-	// shows as ":100644 120000 … T". Only the modes are compared (no filter, no diff driver runs for --raw).
+	// shows as ":100644 120000 … T". A folder on the way replaced by a link shows the file as gone (new mode
+	// 000000), as does a file that is gone: git does not follow the link, the read would. Only the modes are
+	// compared (no filter, no diff driver runs for --raw).
 	out, err = r.R.Git(r.Dir, "--literal-pathspecs", "diff-files", "--raw", "-z", "--", rel)
 	if err != nil {
 		return fmt.Errorf("%s: the working tree could not be compared", rel)
 	}
-	if f := strings.Fields(strings.SplitN(string(out), "\x00", 2)[0]); len(f) >= 2 && !plainMode(f[1]) && f[1] != "000000" {
-		return fmt.Errorf("%s is not a plain file", rel)
+	if f := strings.Fields(strings.SplitN(string(out), "\x00", 2)[0]); len(f) >= 2 {
+		switch {
+		case f[1] == "000000":
+			return fmt.Errorf("%s is not in the working tree", rel)
+		case !plainMode(f[1]):
+			return fmt.Errorf("%s is not a plain file", rel)
+		}
 	}
 	s.memo.put(k, "")
 	return nil

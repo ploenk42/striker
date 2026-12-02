@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -74,6 +75,83 @@ func TestTrackedTakesTheNameLiterally(t *testing.T) {
 		if err := s.tracked("", r, "docs/a.md"); err == nil {
 			t.Errorf("core.symlinks=%s: a working file replaced by a link passed", keeps)
 		}
+	}
+}
+
+// linkRepo is a repo with docs/a.md committed, and a file of the same name outside it that /doc must never give
+// out.
+func linkRepo(t *testing.T) (dir, elsewhere string) {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	base := t.TempDir()
+	dir, elsewhere = filepath.Join(base, "repo"), filepath.Join(base, "elsewhere")
+	fixtureFile(t, filepath.Join(dir, "docs", "a.md"), "# A\n")
+	fixtureFile(t, filepath.Join(elsewhere, "a.md"), "NOT OF THIS REPO\n")
+	fixtureGit(t, dir, "init", "-q", "-b", "main")
+	fixtureGit(t, dir, "add", "docs")
+	fixtureGit(t, dir, "commit", "-q", "-m", "x")
+	return filepath.ToSlash(dir), elsewhere
+}
+
+// A link on the way to a tracked file, or behind an index bit that keeps git from looking: the tracked check
+// refuses, and /doc gives out nothing from outside the repo, whatever core.symlinks says.
+func TestDocFollowsNoLinkGitDoesNotSee(t *testing.T) {
+	refused := func(t *testing.T, dir string) {
+		t.Helper()
+		for _, keeps := range []string{"false", "true"} {
+			fixtureGit(t, dir, "config", "core.symlinks", keeps)
+			s := real{}
+			if err := s.tracked("", s.repo("", dir), "docs/a.md"); err == nil {
+				t.Errorf("core.symlinks=%s: the tracked check passed", keeps)
+			}
+			if d, err := s.Doc("", dir, "docs/a.md"); err == nil || strings.Contains(d.Text, "NOT OF THIS REPO") {
+				t.Errorf("core.symlinks=%s: /doc gave out %q (%v)", keeps, d.Text, err)
+			}
+		}
+	}
+	t.Run("a folder replaced by a link", func(t *testing.T) {
+		dir, elsewhere := linkRepo(t)
+		if err := os.RemoveAll(filepath.Join(dir, "docs")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(elsewhere, filepath.Join(dir, "docs")); err != nil {
+			t.Skipf("no symlinks here: %v", err)
+		}
+		refused(t, dir)
+	})
+	for _, bit := range []string{"--assume-unchanged", "--skip-worktree"} {
+		t.Run("a file replaced by a link, "+bit, func(t *testing.T) {
+			dir, elsewhere := linkRepo(t)
+			fixtureGit(t, dir, "update-index", bit, "docs/a.md")
+			link := filepath.Join(dir, "docs", "a.md")
+			if err := os.Remove(link); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(elsewhere, "a.md"), link); err != nil {
+				t.Skipf("no symlinks here: %v", err)
+			}
+			refused(t, dir)
+		})
+	}
+	// the plain case still passes, and so does a file of an unresolved merge (git tags its entries M, not H)
+	dir, _ := linkRepo(t)
+	if d, err := (real{}).Doc("", dir, "docs/a.md"); err != nil || d.Text != "# A\n" {
+		t.Errorf("a plain tracked file: %q, %v", d.Text, err)
+	}
+	fixtureGit(t, dir, "checkout", "-q", "-b", "side")
+	fixtureFile(t, filepath.Join(dir, "docs", "a.md"), "# side\n")
+	fixtureGit(t, dir, "commit", "-q", "-am", "side")
+	fixtureGit(t, dir, "checkout", "-q", "main")
+	fixtureFile(t, filepath.Join(dir, "docs", "a.md"), "# main\n")
+	fixtureGit(t, dir, "commit", "-q", "-am", "main")
+	exec.Command("git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "side").Run() // the conflict is the point
+	if out, _ := exec.Command("git", "-C", dir, "ls-files", "-u").Output(); len(out) == 0 {
+		t.Fatal("the merge left no conflict")
+	}
+	if err := (real{}).tracked("", (real{}).repo("", dir), "docs/a.md"); err != nil {
+		t.Errorf("a file of an unresolved merge: %v", err)
 	}
 }
 

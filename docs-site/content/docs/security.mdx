@@ -68,8 +68,10 @@ The line between the person and `awayteam` is crossed in these ways only:
   on its command line, and never `git diff` (which would run a repo's filters and diff drivers): it compares a
   file with its committed version itself. Branch names that look like options are ignored, and `/doc` serves
   only tracked, plain `.md` files: the name is taken as it is (no pattern, so `*.md` names no file), and a file
-  that is a link, in the index or in the working tree, is refused. That check is kept for a minute per file; a
-  file an agent swaps for a link within that minute is still read until the check is made again.
+  that is a link, in the index or in the working tree, is refused, as is one below a folder that became a link
+  (git then sees the file as gone) and one marked assume-unchanged or skip-worktree (git does not look at it in
+  the working tree, so it would not see a link there either). That check is kept for a minute per file; a file
+  an agent swaps for a link within that minute is still read until the check is made again.
 
 ## The rules
 

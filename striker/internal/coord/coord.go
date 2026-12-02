@@ -385,18 +385,37 @@ func Start(c hc.Client, run func(args ...string) ([]byte, error), f fleet.Fleet,
 	owed := func(err error) error {
 		return &BriefError{Address: addr, Repo: repo, Change: change, StatusFile: t.statusFile(repo, change), BriefPath: briefPath, Err: err}
 	}
+	// A coordinator whose program ended right away (Claude did not start, the folder was refused) is none: hc
+	// still answers for it, but it takes no brief, and "it runs" would be a lie the lead builds on.
 	_ = c.Wait(addr, 90) // a timeout is judged by the state below
 	info, err := c.Get(addr)
-	if err != nil {
+	switch {
+	case err != nil && c.Gone(addr, err):
+		return addr, ended(addr, change, "")
+	case err != nil:
 		return addr, owed(err)
+	case info.Finished():
+		return addr, ended(addr, change, info.Reason)
 	}
 	if info.Status != nil && (info.Status.State == "blocked" || info.Status.State == "working") {
 		return addr, &NotReadyError{Address: addr, State: info.Status.State, Repo: repo, Change: change, StatusFile: t.statusFile(repo, change), BriefPath: briefPath}
 	}
 	if err := t.brief(c, repo, change, addr, briefPath); err != nil {
+		if c.Gone(addr, err) {
+			return addr, ended(addr, change, "")
+		}
 		return addr, owed(err)
 	}
 	return addr, nil
+}
+
+// ended is the error of a coordinator whose program ended right after the start, why as hc gives it (exited,
+// killed, …) where known.
+func ended(addr, change, why string) error {
+	if why != "" {
+		why = " (" + why + ")"
+	}
+	return fmt.Errorf("Der Koordinator %s endete gleich nach dem Start%s; für '%s' läuft keiner", addr, why, change)
 }
 
 // BriefError: the coordinator was started and labelled, but its brief did not

@@ -36,6 +36,9 @@ type Entry struct {
 	// Answer is the message for the requester that has not reached it yet; ""
 	// once it did (or nobody is left to tell).
 	Answer string `json:"answer,omitempty"`
+	// Unreached is about when a try to deliver Answer last did not reach the
+	// requester's machine (to the minute); nil while every try did.
+	Unreached *time.Time `json:"unreached,omitempty"`
 	// Brief is the change whose coordinator (at Address) has not got its
 	// brief yet: it was started but sat in front of a dialog. "" once sent.
 	Brief string `json:"brief,omitempty"`
@@ -55,28 +58,34 @@ type Ledger struct {
 	Entries map[string]Entry
 
 	mu sync.Mutex
-	// tries: when a request that is still open first could not be begun (Act, notNow). Not saved: after a
-	// restart of serve the time starts anew.
-	tries map[string]time.Time
+	// tries: when a request that is still open first could not be begun (Act, notNow), and how often it could
+	// not. Not saved: after a restart of serve the time starts anew.
+	tries map[string]try
 }
 
-// firstTry is when the request at key first could not be begun; the first
-// call for a key notes that as now.
-func (l *Ledger) firstTry(key string) time.Time {
+type try struct {
+	first time.Time
+	n     int
+}
+
+// retrying notes one more try of the request at key that could not be begun
+// and returns how long ago the first was and how many there were.
+func (l *Ledger) retrying(key string) (time.Duration, int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	t, ok := l.tries[key]
 	if !ok {
 		if l.tries == nil {
-			l.tries = map[string]time.Time{}
+			l.tries = map[string]try{}
 		}
-		t = time.Now()
-		l.tries[key] = t
+		t.first = time.Now()
 	}
-	return t
+	t.n++
+	l.tries[key] = t
+	return time.Since(t.first), t.n
 }
 
-// tried forgets firstTry of key: the request has its outcome.
+// tried forgets the tries of key: the request has its outcome.
 func (l *Ledger) tried(key string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()

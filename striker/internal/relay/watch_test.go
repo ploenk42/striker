@@ -783,6 +783,31 @@ func TestWatchBlockedWithoutCoordinator(t *testing.T) {
 	}
 }
 
+// The same for an agent that was sent to and begins no new turn: when the notice about that finds no
+// coordinator, nobody is left to hear of the agent's result, and the watch ends.
+func TestWatchStaleTurnWithoutCoordinator(t *testing.T) {
+	f := &fakeHC{out: map[string]any{
+		waitT2a:                  waitDone1, // the turn that was delivered already, again and again
+		"get remote1/t2a --json": agentT2a("done"),
+		"ls --label striker.coordinator=rb --json": `{"terminals":[],"machines":[{"name":"remote1","state":"connected"}]}`,
+		"machine ls --json":                        machinesUp,
+	}}
+	l := newLedger(t)
+	l.Put(implKey, Entry{At: time.Now().Add(-time.Hour), Outcome: "started remote1/t2a", Address: "remote1/t2a", Name: "implementer-2.3", Watch: true, Delivered: true, Turn: 1})
+	l.Put("remote1|alpha--rb.json|fix-1", Entry{At: time.Now().Add(-time.Minute), Outcome: "sent", Address: "remote1/t2a", Name: "implementer-2.3", Watch: true})
+	w := newWatcher(f, l)
+	w.StaleAfter = time.Nanosecond
+	var log []string
+	w.Logf = func(format string, a ...any) { log = append(log, fmt.Sprintf(format, a...)) }
+	guarded(t, w)
+	if e := saved(t, l, "remote1|alpha--rb.json|fix-1"); open(e) || len(f.sends()) != 0 {
+		t.Fatalf("entry %+v sends %q", e, f.sends())
+	}
+	if len(log) != 1 || !strings.Contains(log[0], "kein Koordinator") {
+		t.Fatalf("log %q", log)
+	}
+}
+
 // "No such terminal" ends a watch only when it comes from an hc that has a line to the agent's machine.
 func TestWatchNotFoundWithoutALineIsNoEnd(t *testing.T) {
 	msg := "send remote1/t2b [Striker] implementer-2.3 (remote1/t2a) ist beendet."

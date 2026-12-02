@@ -48,11 +48,11 @@ func (g *countGit) Git(dir string, args ...string) ([]byte, error) {
 		return []byte(dir + "\n"), nil
 	case k == "rev-parse --path-format=absolute --git-common-dir":
 		return []byte("/main/.git\n"), nil
-	case strings.HasPrefix(k, "ls-files -s -z --error-unmatch"):
+	case strings.HasPrefix(k, "ls-files -s -v -z --error-unmatch"):
 		if strings.HasSuffix(k, "untracked.md") {
 			return nil, errors.New("pathspec did not match")
 		}
-		return []byte("100644 0123 0\t" + args[len(args)-1] + "\x00"), nil
+		return []byte("H 100644 0123 0\t" + args[len(args)-1] + "\x00"), nil
 	case strings.HasPrefix(k, "diff-files --raw -z -- "):
 		return nil, nil // the working file has the type the index has
 	case strings.HasPrefix(k, "show HEAD:"):

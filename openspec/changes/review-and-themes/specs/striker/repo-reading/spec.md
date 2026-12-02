@@ -12,7 +12,7 @@ Striker SHALL read repos only with git commands that do not write, each with the
 - **THEN** Striker takes `main` as the default branch and writes no file
 
 ### Requirement: Changes against HEAD as git numbers them
-`/doc` SHALL return the hunks between a tracked file's HEAD version and its working text numbered as `git diff -U0` numbers them, comparing line ends as LF. It SHALL take the file's name as it is, not as a pattern, and SHALL refuse a file that is a symbolic link, in the index or in the working tree.
+`/doc` SHALL return the hunks between a tracked file's HEAD version and its working text numbered as `git diff -U0` numbers them, comparing line ends as LF. It SHALL take the file's name as it is, not as a pattern, and SHALL refuse a file that is a symbolic link, in the index or in the working tree, a file below a folder that is one, and a file git is told not to look at in the working tree.
 
 #### Scenario: A file checked out with CRLF
 - **WHEN** a working file differs from its HEAD version only in its line ends
@@ -32,6 +32,14 @@ Striker SHALL read repos only with git commands that do not write, each with the
 
 #### Scenario: A working file replaced by a link
 - **WHEN** a file that is tracked as a plain file was replaced by a symbolic link in the working tree
+- **THEN** `/doc` refuses it
+
+#### Scenario: A folder replaced by a link
+- **WHEN** the folder `docs` of a tracked `docs/a.md` was replaced by a symbolic link to a folder outside the repo
+- **THEN** `/doc` refuses `docs/a.md` and gives out nothing from outside the repo
+
+#### Scenario: A link behind an index bit
+- **WHEN** a tracked file is marked assume-unchanged or skip-worktree and was replaced by a symbolic link
 - **THEN** `/doc` refuses it
 
 ### Requirement: A worktree without a main checkout stands for itself

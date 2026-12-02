@@ -19,6 +19,7 @@ type fakeHC struct {
 	state    string
 	lsErr    error
 	labelErr error
+	finished bool // the started terminal's program has ended
 }
 
 func (f *fakeHC) Run(args ...string) ([]byte, error) {
@@ -33,6 +34,9 @@ func (f *fakeHC) Run(args ...string) ([]byte, error) {
 		}
 		return []byte(`{"terminals":[]}`), nil
 	case "get":
+		if f.finished {
+			return []byte(`{"address":"m/t9","state":"finished","reason":"exited","status":null}`), nil
+		}
 		return []byte(`{"address":"m/t9","status":{"state":"` + f.state + `"}}`), nil
 	case "label":
 		return nil, f.labelErr
@@ -253,6 +257,21 @@ func TestStartLeadNotReady(t *testing.T) {
 	addr, err := Start(hc.Client{R: f}, run, testFleet, "beta", "")
 	var nr *NotReadyError
 	if !errors.As(err, &nr) || nr.State != "blocked" || addr != "m/t9" {
+		t.Fatalf("addr=%q err=%v", addr, err)
+	}
+	for _, a := range f.args {
+		if a[0] == "send" {
+			t.Fatal("brief sent")
+		}
+	}
+}
+
+// A lead whose program ended right after the start is none: no brief to it, and the error says so.
+func TestStartLeadThatEndedAtOnce(t *testing.T) {
+	f := &fakeHC{finished: true}
+	run := func(a ...string) ([]byte, error) { return []byte(`{"terminal":"m/t9"}`), nil }
+	addr, err := Start(hc.Client{R: f}, run, testFleet, "beta", "")
+	if err == nil || addr != "m/t9" || !strings.Contains(err.Error(), "endete gleich nach dem Start (exited)") {
 		t.Fatalf("addr=%q err=%v", addr, err)
 	}
 	for _, a := range f.args {

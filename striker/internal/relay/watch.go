@@ -199,7 +199,12 @@ func (w *Watcher) watch(ctx context.Context, addr string) {
 				} else if !staleTold && time.Since(staleSince) >= w.staleAfter() {
 					// said once; a notice that did not get through is tried again with the next round
 					delivered, gone := w.tell(addr, "hat seit der letzten Nachricht keinen neuen Turn begonnen; vielleicht kam sie nicht an. Striker beobachtet weiter.")
-					staleTold = delivered || gone
+					if gone {
+						// nobody is left to hear of the agent's result: no reason to wait for it
+						w.giveUp(addr, "kein Koordinator mehr da")
+						break
+					}
+					staleTold = delivered
 				}
 				w.pause(ctx)
 				break

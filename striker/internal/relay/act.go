@@ -38,23 +38,15 @@ const answerFor = time.Hour
 // wait on it without a word.
 const retryFor = 10 * time.Minute
 
-// gone reports whether err is hc's word that no terminal is at addr, given by
-// an hc that has a line to addr's machine. Without that line the word says
-// nothing: hc lists none of the terminals of a machine it does not reach, and
-// whether it would still find one of them is not known. So "not found" for a
-// terminal on another machine counts only while hc names that machine as
-// connected; if hc cannot say that either, the terminal is not taken for gone.
-func gone(c hc.Client, addr string, err error) bool {
-	if !notFound(err) {
-		return false
-	}
-	m, _, remote := strings.Cut(addr, "/")
-	if !remote {
-		return true
-	}
-	ms, err := c.Machines()
-	return err == nil && !hc.Cut(ms, m)
-}
+// retryTries is how often such a request is tried at least before it is
+// given up. While its machine is away no file of it is read and it is not
+// tried at all: that time must not end it at the first try after the machine
+// is back, when hc may not have its line yet.
+const retryTries = 6
+
+// gone reports whether err is hc's word that the terminal at addr is no more
+// (hc.Client.Gone).
+func gone(c hc.Client, addr string, err error) bool { return c.Gone(addr, err) }
 
 // Act carries out request r of file (one Filter kept): start-coordinator,
 // dispatch or send. A request already in the ledger is skipped.
@@ -126,11 +118,13 @@ func Act(c hc.Client, run func(...string) ([]byte, error), f fleet.Fleet, briefs
 	}
 	// Nothing was started and hc itself failed (it could not look, or lost the machine before the start): not
 	// the requester's fault and no answer to its request. The request stays open for the next tick, for
-	// retryFor at most.
+	// retryFor at most, and retryTries at least.
 	var later notNow
-	if errors.As(err, &later) && time.Since(l.firstTry(key)) < retryFor {
-		l.Drop(key)
-		return l.Save()
+	if errors.As(err, &later) {
+		if since, n := l.retrying(key); since < retryFor || n < retryTries {
+			l.Drop(key)
+			return l.Save()
+		}
 	}
 	l.tried(key)
 	e.At = time.Now()
@@ -202,31 +196,41 @@ const briefFor = 24 * time.Hour
 
 // Briefs sends the briefs still owed: to each coordinator that was started
 // in front of a dialog and is ready now (neither blocked nor working). One
-// that is gone, is no longer that coordinator, or did not become ready within
-// briefFor gets none. The error is a failed ledger save.
+// that is gone (its program ended, or another terminal has its address now),
+// or did not become ready within briefFor gets none, and the requester, told
+// before that the brief would follow, hears that it will not. The error is a
+// failed ledger save.
 func Briefs(c hc.Client, f fleet.Fleet, briefs string, l *Ledger, logf func(string, ...any)) error {
 	for k, e := range l.Snapshot() {
 		if e.Brief == "" {
 			continue
 		}
 		file, ok := fileOfKey(k)
-		drop, sent := !ok || e.Address == "" || time.Since(e.At) >= briefFor, false
+		drop, sent, why := !ok || e.Address == "", false, ""
+		const isGone = "ist beendet, bevor er seine Einweisung bekam; für %s läuft keiner"
+		if !drop && time.Since(e.At) >= briefFor {
+			drop, why = true, "wurde in 24 Stunden nicht bereit (er wartet noch auf eine Eingabe oder arbeitet); Striker schickt ihm die Einweisung nicht mehr"
+		}
 		if !drop {
 			info, err := c.Get(e.Address)
 			switch {
 			case err != nil:
-				drop = gone(c, e.Address, err)
-			case info.Labels["striker.coordinator"] != e.Brief || info.Labels["striker.repo"] != file.Repo:
-				drop = true // another terminal has the address now
+				if gone(c, e.Address, err) {
+					drop, why = true, fmt.Sprintf(isGone, e.Brief)
+				}
+			case info.Finished(), info.Labels["striker.coordinator"] != e.Brief || info.Labels["striker.repo"] != file.Repo:
+				drop, why = true, fmt.Sprintf(isGone, e.Brief) // ended, or another terminal has the address now
 			case info.Status != nil && (info.Status.State == "blocked" || info.Status.State == "working"):
 				// still not ready
 			default:
-				if err := coord.Brief(c, f, file.Repo, e.Brief, e.Address, filepath.Join(briefs, "coordinator.md")); err != nil {
-					if logf != nil {
-						logf("relay: Einweisung für %s (%s): %v", e.Brief, e.Address, err)
-					}
-				} else {
+				err := coord.Brief(c, f, file.Repo, e.Brief, e.Address, filepath.Join(briefs, "coordinator.md"))
+				switch {
+				case err == nil:
 					sent = true
+				case gone(c, e.Address, err):
+					drop, why = true, fmt.Sprintf(isGone, e.Brief)
+				case logf != nil:
+					logf("relay: Einweisung für %s (%s): %v", e.Brief, e.Address, err)
 				}
 			}
 		}
@@ -234,11 +238,23 @@ func Briefs(c hc.Client, f fleet.Fleet, briefs string, l *Ledger, logf func(stri
 			continue
 		}
 		if drop && logf != nil {
-			logf("relay: Koordinator %s für %s bekommt keine Einweisung mehr (beendet, ersetzt oder zu lange nicht bereit)", e.Address, e.Brief)
+			logf("relay: Koordinator %q für %s bekommt keine Einweisung mehr: %s", e.Address, e.Brief, why)
 		}
-		l.Update(k, func(e *Entry) { e.Brief = "" })
+		l.Update(k, func(e *Entry) {
+			e.Brief = ""
+			if why != "" {
+				// the answer's time starts now (deliver measures answerFor from it)
+				id := k[strings.LastIndex(k, "|")+1:]
+				e.At, e.Answer, e.Unreached = time.Now(), fmt.Sprintf("Anfrage %s: Der Koordinator %s %s.", plain(id), e.Address, why), nil
+			}
+		})
 		if err := l.Save(); err != nil {
 			return err
+		}
+		if why != "" {
+			if err := deliver(c, l, k); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -270,7 +286,7 @@ func deliver(c hc.Client, l *Ledger, key string) error {
 		return nil
 	}
 	file, ok := fileOfKey(key)
-	done, limit := !ok, answerFor
+	done, cut := !ok, false
 	if ok {
 		addr, err := requester(c, file)
 		switch {
@@ -284,15 +300,28 @@ func deliver(c hc.Client, l *Ledger, key string) error {
 		}
 		// A machine hc has no line to is not a requester that takes no message: its agents run on, and when
 		// the line is back they still wait for this answer. That is waited out like an agent's result.
-		if err != nil && hc.Unreached(err) {
-			limit = unreachableFor
+		cut = err != nil && hc.Unreached(err)
+	}
+	if !done {
+		// unreachableFor in all; the hour for a requester that takes no message counts from the last try that did
+		// not reach its machine, for the time the machine was away is no time the requester refused anything
+		if cut && (e.Unreached == nil || time.Since(*e.Unreached) >= time.Minute) {
+			now := time.Now()
+			l.Update(key, func(e *Entry) { e.Unreached = &now })
+			if err := l.Save(); err != nil {
+				return err
+			}
+		}
+		from := e.At
+		if e.Unreached != nil && e.Unreached.After(from) {
+			from = *e.Unreached
+		}
+		if time.Since(e.At) < unreachableFor && (cut || time.Since(from) < answerFor) {
+			return nil
 		}
 	}
-	if !done && time.Since(e.At) < limit {
-		return nil
-	}
 	// only the answer: a watcher may have written the entry's other fields while hc was out
-	l.Update(key, func(e *Entry) { e.Answer = "" })
+	l.Update(key, func(e *Entry) { e.Answer, e.Unreached = "", nil })
 	return l.Save()
 }
 

@@ -106,8 +106,12 @@ A request whose `id` or `task` is written as a number SHALL count as that text. 
 - **WHEN** a request has `"role": ["implementer"]`
 - **THEN** it is refused with `das Feld role ist kein Text`
 
+#### Scenario: An old request an older relay could not read
+- **WHEN** a status file older than a day holds a request with a numeric id, which the relay before this one could not read, and serve with this relay starts
+- **THEN** the request is recorded as not carried out and nothing is started for it
+
 ### Requirement: A coordinator in front of a dialog gets its brief later
-When a coordinator that Striker started for a relayed lead does not get its brief at once (it is blocked or working, or hc fails between the start and the brief), the request SHALL count as carried out, the lead SHALL be told that the coordinator runs and what it waits for, and Striker SHALL send the brief once the coordinator is neither blocked nor working.
+When a coordinator that Striker started for a relayed lead does not get its brief at once (it is blocked or working, or hc fails between the start and the brief), the request SHALL count as carried out, the lead SHALL be told that the coordinator runs and what it waits for, and Striker SHALL send the brief once the coordinator is neither blocked nor working. A coordinator whose program has ended SHALL count as none: it is not reported as running, and a lead told that a brief would follow SHALL be told when it will not.
 
 #### Scenario: The folder's trust question
 - **WHEN** the coordinator's Claude shows the trust question of a new worktree
@@ -116,6 +120,14 @@ When a coordinator that Striker started for a relayed lead does not get its brie
 #### Scenario: hc fails right after the start
 - **WHEN** the coordinator was started and labelled and hc then cannot look at it
 - **THEN** the lead is told that the coordinator runs and that its brief follows, and a later tick sends the brief
+
+#### Scenario: The coordinator ended right after the start
+- **WHEN** the coordinator's program ended right after it was started (hc answers for it as finished, finds no terminal, or refuses the brief as finished)
+- **THEN** the request is refused with that reason, the lead is not told that it runs, and no brief is owed
+
+#### Scenario: The coordinator ends before its brief
+- **WHEN** a coordinator that waits for its brief ends, another terminal takes its address, or it is not ready within a day
+- **THEN** no brief is sent any more and the lead is told so
 
 ### Requirement: A coordinator cannot start agents without end
 Striker SHALL refuse a dispatch while twelve task agents of the coordinator's change run on its machine.

@@ -124,6 +124,13 @@ func Start(c hc.Client, run func(args ...string) ([]byte, error), f fleet.Fleet,
 	if err != nil {
 		return addr, err
 	}
+	if info.Finished() {
+		why := ""
+		if info.Reason != "" {
+			why = " (" + info.Reason + ")"
+		}
+		return addr, fmt.Errorf("Der Lead %s endete gleich nach dem Start%s; für %s läuft keiner", addr, why, repo)
+	}
 	if info.Status != nil && (info.Status.State == "blocked" || info.Status.State == "working") {
 		return addr, &NotReadyError{Address: addr, State: info.Status.State}
 	}

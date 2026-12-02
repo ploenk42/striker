@@ -245,18 +245,26 @@ func (rd *Reader) Read(c hc.Client, f fleet.Fleet) []File {
 // Read is one read of the status files without a memory of earlier ones.
 func Read(c hc.Client, f fleet.Fleet) []File { return new(Reader).Read(c, f) }
 
-// baselineKey marks in the ledger that a machine's old status files were looked through (Baseline).
-const baselineKey = "!baseline|"
+// baselineKey marks in the ledger that a machine's old status files were looked through (Baseline). Its number
+// goes up whenever the relay begins to read requests it did not read before (a number as id, for one): an older
+// relay recorded none of those, so its mark says nothing about them, and every such request that has stood in an
+// old file for weeks would be carried out at the first tick. A relay that finds no mark of its own number makes the
+// baseline once more, per machine; what an older relay did record it leaves as it is.
+const baselineKey = "!baseline2|"
+
+// oldBaselineKeys are the marks of older relays, dropped when the baseline is made anew.
+var oldBaselineKeys = []string{"!baseline|"}
 
 // baselineText is the outcome of a request Baseline found.
-const baselineText = "error älter als ein Tag, als das Relay zum ersten Mal alle Dateien las; nicht ausgeführt"
+const baselineText = "error älter als ein Tag, als das Relay sie zum ersten Mal lesen konnte; nicht ausgeführt"
 
 // Baseline makes the step from a relay that ignored status files not changed within a day to one that counts
 // every file safe. Such an old file can hold requests that were never carried out and never recorded (serve was
 // off for more than a day back then, or the ledger was started anew). Read without a limit of age they would all
 // be carried out at once, weeks late: a coordinator started for a change nobody thinks of any more. So once per
 // machine, before its requests are first handled, every request in a file older than a day that the ledger does
-// not know is recorded as not carried out. From then on a file counts however old it is.
+// not know is recorded as not carried out. From then on a file counts however old it is. The same step is made
+// once more when the relay begins to read requests an older one could not read (baselineKey).
 //
 // It returns the machines whose requests may be handled, those marked in the ledger, and for every other machine
 // why its requests still wait (held): it does not answer now, or one of its old files could not be fetched. A
@@ -313,6 +321,9 @@ func Baseline(c hc.Client, f fleet.Fleet, l *Ledger, now time.Time, logf func(st
 		}
 		for i, k := range keys {
 			l.Put(k, found[i])
+		}
+		for _, old := range oldBaselineKeys {
+			l.Drop(old + m)
 		}
 		l.Put(baselineKey+m, Entry{At: now, Outcome: "baseline"})
 		if err := l.Save(); err != nil {
