@@ -2,6 +2,8 @@
 $ErrorActionPreference = 'Stop'
 $repo = $PSScriptRoot
 $herdr = if ($env:HERDR_APP_HOME) { $env:HERDR_APP_HOME } else { Join-Path $env:USERPROFILE '.config\herdr-app' }
+# a fresh Herdr has neither folder yet
+New-Item -ItemType Directory -Force (Join-Path $herdr 'mods'), (Join-Path $herdr 'layouts') | Out-Null
 
 foreach ($mod in 'lcars', 'blueprint') {
     $target = Join-Path $herdr "mods\$mod"

@@ -3,6 +3,8 @@
 set -e
 HOME_DIR="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
 REPO="$(cd "$(dirname "$0")" && pwd)"
+# a fresh Herdr has neither folder yet
+mkdir -p "$HOME_DIR/mods" "$HOME_DIR/layouts"
 for mod in lcars blueprint; do
   target="$HOME_DIR/mods/$mod"
   if [ -e "$target" ] && [ ! -L "$target" ]; then

@@ -10,10 +10,34 @@ the whole fleet, and the **Bridge** shows one repo's vision, specs, changes and 
 
 **Documentation:** https://ploenk42.github.io/striker/ (Striker, the fleet, the bridge, setup and reference).
 
+## Before you install
+
+Striker needs Git, Go, Herdr with herdr-core (`hc`), Claude Code and the OpenSpec CLI
+([Prerequisites](https://ploenk42.github.io/striker/docs/setup/prerequisites) explains each). On Windows:
+
+```powershell
+winget install Git.Git
+winget install GoLang.Go
+powershell -c "irm https://releases.herdr.dev/app/install.ps1 | iex"   # Herdr with herdr-core
+winget install Anthropic.ClaudeCode
+winget install OpenJS.NodeJS.LTS                                        # needs admin rights
+```
+
+Then open a new terminal (so all of them are in `PATH`) and:
+
+```powershell
+herdr-app                                    # start Herdr once
+claude                                       # log in once
+npm install --global @fission-ai/openspec
+git config --global user.name "<your name>"  # if not set yet; agents commit as you
+git config --global user.email "<your email>"
+```
+
+The winget package `hdosys.herdr-win` is not the official Herdr; use the install script above.
+
 ## Install
 
-Clone the repository into your home folder and run the installer for your system from its root; both need
-[Go](https://go.dev/dl/) in `PATH`:
+Clone the repository into your home folder and run the installer for your system from its root:
 
 ```sh
 git clone https://github.com/ploenk42/striker.git ~/striker
@@ -24,6 +48,8 @@ cd ~/striker
 ```powershell
 git clone https://github.com/ploenk42/striker.git $HOME\striker
 cd $HOME\striker
+Unblock-File .\install.ps1                                    # downloaded scripts are blocked
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass    # this shell only
 .\install.ps1         # Windows
 ```
 
@@ -35,6 +61,12 @@ cd $HOME\striker
 
 Both start `striker serve`, which answers on `127.0.0.1:7522/status`. Every mod has to keep working on
 both macOS and Windows.
+
+After the first install, `striker/fleet.json` holds the demo fleet (`remote1`, `/srv/alpha`, …): replace it with
+your repos ([The fleet file](https://ploenk42.github.io/striker/docs/setup/fleet)). For a Linux machine, add it
+with `hc machine add <host>` as your own account, not as the agents' user `awayteam` (herdr-core logs in as you,
+`awayteam` has no SSH login); `ssh <host>` has to work without a password first
+([A second machine](https://ploenk42.github.io/striker/docs/setup/remote-machine)).
 
 ## What is in the repo
 
