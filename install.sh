@@ -3,6 +3,29 @@
 set -e
 HOME_DIR="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
 REPO="$(cd "$(dirname "$0")" && pwd)"
+
+# Prerequisites, checked before anything changes (see README, "Before you install").
+missing=""
+for tool in git go hc claude node openspec; do
+  command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
+done
+if [ -n "$missing" ]; then
+  for tool in $missing; do
+    case "$tool" in
+      git) hint="xcode-select --install (or brew install git)" ;;
+      go) hint="https://go.dev/dl/ (or brew install go)" ;;
+      hc) hint="install Herdr with herdr-core from https://herdr.dev, then start it once" ;;
+      claude) hint="https://claude.com/claude-code, then run claude once to log in" ;;
+      node) hint="https://nodejs.org (or brew install node)" ;;
+      openspec) hint="npm install --global @fission-ai/openspec" ;;
+    esac
+    echo "missing: $tool  ->  $hint" >&2
+  done
+  echo "prerequisites missing:$missing. Install them, open a new shell and rerun." >&2
+  exit 1
+fi
+echo "prerequisites found: git go hc claude node openspec"
+
 # a fresh Herdr has neither folder yet
 mkdir -p "$HOME_DIR/mods" "$HOME_DIR/layouts"
 for mod in lcars blueprint; do
@@ -21,10 +44,6 @@ for layout in "$REPO"/layouts/*.json; do
 done
 
 # Striker: build the Go program and run `striker serve` as a LaunchAgent.
-if ! command -v go >/dev/null 2>&1; then
-  echo "go not found in PATH; install it from https://go.dev/dl/ and rerun" >&2
-  exit 1
-fi
 mkdir -p "$REPO/striker/bin"
 (cd "$REPO/striker" && go build -o bin/striker ./cmd/striker)
 echo "built $REPO/striker/bin/striker"

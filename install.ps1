@@ -2,6 +2,30 @@
 $ErrorActionPreference = 'Stop'
 $repo = $PSScriptRoot
 $herdr = if ($env:HERDR_APP_HOME) { $env:HERDR_APP_HOME } else { Join-Path $env:USERPROFILE '.config\herdr-app' }
+
+# Prerequisites, checked before anything changes. A shell opened before a tool was installed has a stale PATH,
+# and the scheduled task gets the PATH as stored: so check against the stored machine and user PATH, not this
+# shell's.
+$env:Path = @(
+    [Environment]::GetEnvironmentVariable('Path', 'Machine'),
+    [Environment]::GetEnvironmentVariable('Path', 'User'),
+    $env:Path
+) -join ';'
+$prereqs = [ordered]@{
+    'git'      = 'winget install Git.Git'
+    'go'       = 'winget install GoLang.Go'
+    'hc'       = 'powershell -c "irm https://releases.herdr.dev/app/install.ps1 | iex"  (Herdr with herdr-core), then start herdr-app once'
+    'claude'   = 'winget install Anthropic.ClaudeCode, then run claude once to log in'
+    'node'     = 'winget install OpenJS.NodeJS.LTS'
+    'openspec' = 'npm install --global @fission-ai/openspec'
+}
+$missing = @($prereqs.Keys | Where-Object { -not (Get-Command $_ -ErrorAction SilentlyContinue) })
+if ($missing) {
+    foreach ($tool in $missing) { Write-Host "missing: $tool  ->  $($prereqs[$tool])" -ForegroundColor Red }
+    throw "prerequisites missing: $($missing -join ', '). Install them (see README, 'Before you install'), open a new shell and rerun."
+}
+Write-Host "prerequisites found: $($prereqs.Keys -join ', ')"
+
 # a fresh Herdr has neither folder yet
 New-Item -ItemType Directory -Force (Join-Path $herdr 'mods'), (Join-Path $herdr 'layouts') | Out-Null
 
@@ -23,14 +47,6 @@ foreach ($layout in Get-ChildItem (Join-Path $repo 'layouts') -Filter '*.json') 
     Write-Host "copied layouts\$($layout.Name)"
 }
 
-# a shell opened before Go was installed lacks it in PATH: try Go's default location
-$goDefault = Join-Path $env:ProgramFiles 'Go\bin'
-if (-not (Get-Command go -ErrorAction SilentlyContinue) -and (Test-Path (Join-Path $goDefault 'go.exe'))) {
-    $env:Path = "$env:Path;$goDefault"
-}
-if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
-    throw 'go not found in PATH; install it from https://go.dev/dl/ and rerun'
-}
 $exe = Join-Path $repo 'striker\bin\striker.exe'
 # a running striker.exe cannot be overwritten: stop it before building
 Stop-ScheduledTask -TaskName 'Striker' -ErrorAction SilentlyContinue

@@ -50,8 +50,10 @@ The installer builds `striker` from source with `go build`. Install Go from [go.
 go version
 ```
 
-On Windows, a shell opened before Go was installed does not have it in `PATH` yet; the installer then looks in
-Go's default folder (`C:\Program Files\Go\bin`) by itself.
+The installer checks every tool on this page (`git`, `go`, `hc`, `claude`, `node`, `openspec`) before it changes
+anything, and stops with an install hint for each one that is missing. On Windows it checks against the stored
+machine and user `PATH`, so a shell opened before a tool was installed does not need to be reopened; the
+scheduled task that runs `striker serve` sees the same `PATH`.
 
 ## Node.js and the OpenSpec CLI
 
